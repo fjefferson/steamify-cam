@@ -2,6 +2,7 @@
 #include "../presets/cam-presets.hpp"
 #include <obs-module.h>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QTextStream>
@@ -148,16 +149,33 @@ QList<CubeLutEntry> listAvailableCubeLuts() {
 
     auto appendFromDir = [&result](const QString &dirPath, bool builtIn) {
         if (dirPath.isEmpty()) return;
-        QDir dir(dirPath);
-        if (!dir.exists()) return;
-        const QFileInfoList files = dir.entryInfoList(QStringList() << "*.cube" << "*.CUBE", QDir::Files, QDir::Name);
-        for (const QFileInfo &fi : files) {
+        QDir baseDir(dirPath);
+        if (!baseDir.exists()) return;
+
+        QList<CubeLutEntry> localList;
+        QDirIterator it(dirPath, QStringList() << "*.cube" << "*.CUBE", QDir::Files, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            it.next();
+            QFileInfo fi = it.fileInfo();
+            if (fi.fileName().startsWith("._")) continue;
+
+            QString relDir = baseDir.relativeFilePath(fi.absolutePath());
+            QString baseName = fi.completeBaseName().replace('_', ' ');
             CubeLutEntry entry;
-            entry.name = fi.completeBaseName().replace('_', ' ');
+            if (!relDir.isEmpty() && relDir != ".") {
+                entry.name = QString("%1 / %2").arg(relDir.replace('\\', '/'), baseName);
+            } else {
+                entry.name = baseName;
+            }
             entry.filePath = fi.absoluteFilePath();
             entry.isBuiltIn = builtIn;
-            result.append(entry);
+            localList.append(entry);
         }
+
+        std::sort(localList.begin(), localList.end(), [](const CubeLutEntry &a, const CubeLutEntry &b) {
+            return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+        });
+        result.append(localList);
     };
 
     char *moduleLutsPath = obs_module_file("luts");
