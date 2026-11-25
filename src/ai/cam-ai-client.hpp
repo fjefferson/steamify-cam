@@ -46,6 +46,8 @@ public:
 
     void loadConfig();
     void saveConfig() const;
+    bool hasSteamifyLiveConfig() const;
+    bool importFromSteamifyLive(bool overwriteExisting = false);
 
 signals:
     void filterGenerated(const SteamifyCam::CamStyleParams &preset, int promptTokens, int completionTokens);

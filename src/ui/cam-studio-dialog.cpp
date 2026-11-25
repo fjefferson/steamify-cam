@@ -89,6 +89,31 @@ public:
             "QPushButton:disabled { background-color: #1e222b; color: #636d83; border-color: #2d3340; }"
         );
         btnRow->addWidget(testBtn);
+
+        if (CamAiClient::instance().hasSteamifyLiveConfig()) {
+            auto *importLiveBtn = new QPushButton(tr("Puxar do Steamify Live"), this);
+            importLiveBtn->setCursor(Qt::PointingHandCursor);
+            importLiveBtn->setStyleSheet(
+                "QPushButton { background-color: #2e263d; color: #dfd3f7; border: 1px solid #9146FF; border-radius: 5px; padding: 7px 12px; font-weight: bold; font-size: 11px; }"
+                "QPushButton:hover { background-color: #3b2d54; color: #ffffff; }"
+            );
+            connect(importLiveBtn, &QPushButton::clicked, this, [this]() {
+                if (CamAiClient::instance().importFromSteamifyLive(true)) {
+                    int idx = providerCombo->findData(CamAiClient::instance().getProvider());
+                    if (idx >= 0) providerCombo->setCurrentIndex(idx);
+                    refreshFieldsFromProvider();
+                    testStatusLabel->setVisible(true);
+                    testStatusLabel->setText(tr("Configuração de IA importada do Steamify Live!"));
+                    testStatusLabel->setStyleSheet("color: #34d399; background-color: #132a1d; border: 1px solid #10b981; border-radius: 4px; padding: 6px; font-size: 11px; font-weight: bold;");
+                } else {
+                    testStatusLabel->setVisible(true);
+                    testStatusLabel->setText(tr("Nenhuma chave válida encontrada no Steamify Live."));
+                    testStatusLabel->setStyleSheet("color: #fbbf24; background-color: #2e2614; border: 1px solid #d97706; border-radius: 4px; padding: 6px; font-size: 11px;");
+                }
+            });
+            btnRow->addWidget(importLiveBtn);
+        }
+
         btnRow->addStretch(1);
         auto *cancelBtn = new QPushButton(tr("Cancelar"), this);
         auto *saveBtn = new QPushButton(tr("Salvar Configuração"), this);

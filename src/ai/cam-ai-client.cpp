@@ -1,5 +1,6 @@
 #include "cam-ai-client.hpp"
 #include "../net/http-request.hpp"
+#include <QDir>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -29,24 +30,95 @@ QString CamAiClient::currentProviderDisplay() const {
 
 void CamAiClient::loadConfig() {
     QFile f(steamifyCamConfigPath("ai_settings.json"));
-    if (!f.open(QIODevice::ReadOnly)) return;
+    if (f.open(QIODevice::ReadOnly)) {
+        QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+        if (doc.isObject()) {
+            QJsonObject o = doc.object();
+            if (o.contains("provider")) provider = o["provider"].toString("gemini");
+            if (o.contains("gemini_key")) geminiKey = o["gemini_key"].toString();
+            if (o.contains("gemini_model")) {
+                geminiModel = o["gemini_model"].toString("gemini-3.5-flash-lite");
+                if (geminiModel == "gemini-2.5-flash") geminiModel = "gemini-3.5-flash-lite";
+            }
+            if (o.contains("groq_key")) groqKey = o["groq_key"].toString();
+            if (o.contains("groq_model")) groqModel = o["groq_model"].toString("llama-3.3-70b-versatile");
+            if (o.contains("openai_key")) openAiKey = o["openai_key"].toString();
+            if (o.contains("openai_model")) openAiModel = o["openai_model"].toString("gpt-4o-mini");
+            if (o.contains("ollama_url")) ollamaUrl = o["ollama_url"].toString("http://localhost:11434");
+            if (o.contains("ollama_model")) ollamaModel = o["ollama_model"].toString("llama3.2");
+        }
+    }
+
+    // Se ainda não tiver nenhuma chave configurada no Steamify Cam, puxa automaticamente do Steamify Live
+    if (geminiKey.isEmpty() && openAiKey.isEmpty() && groqKey.isEmpty()) {
+        importFromSteamifyLive(false);
+    }
+}
+
+static QString steamifyLiveAiConfigPath() {
+    return QDir::cleanPath(steamifyCamConfigDir() + "/../steamify-live/openai_settings.json");
+}
+
+bool CamAiClient::hasSteamifyLiveConfig() const {
+    return QFile::exists(steamifyLiveAiConfigPath());
+}
+
+bool CamAiClient::importFromSteamifyLive(bool overwriteExisting) {
+    QFile f(steamifyLiveAiConfigPath());
+    if (!f.open(QIODevice::ReadOnly)) return false;
 
     QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
-    if (!doc.isObject()) return;
+    if (!doc.isObject()) return false;
 
     QJsonObject o = doc.object();
-    if (o.contains("provider")) provider = o["provider"].toString("gemini");
-    if (o.contains("gemini_key")) geminiKey = o["gemini_key"].toString();
-    if (o.contains("gemini_model")) {
-        geminiModel = o["gemini_model"].toString("gemini-3.5-flash-lite");
-        if (geminiModel == "gemini-2.5-flash") geminiModel = "gemini-3.5-flash-lite";
+    QString liveProvider = o["provider"].toString("gemini").trimmed();
+    QString liveGeminiKey = o["gemini_api_key"].toString().trimmed();
+    QString liveGeminiModel = o["gemini_model"].toString().trimmed();
+    QString liveOpenAiKey = o["openai_api_key"].toString().trimmed();
+    QString liveOpenAiModel = o["openai_model"].toString().trimmed();
+
+    // Compatibilidade com formato legado
+    if (liveGeminiKey.isEmpty() && liveOpenAiKey.isEmpty() && o.contains("api_key")) {
+        QString oldKey = o["api_key"].toString().trimmed();
+        if (oldKey.startsWith("AIzaSy")) {
+            liveProvider = "gemini";
+            liveGeminiKey = oldKey;
+        } else if (!oldKey.isEmpty()) {
+            liveProvider = "openai";
+            liveOpenAiKey = oldKey;
+        }
     }
-    if (o.contains("groq_key")) groqKey = o["groq_key"].toString();
-    if (o.contains("groq_model")) groqModel = o["groq_model"].toString("llama-3.3-70b-versatile");
-    if (o.contains("openai_key")) openAiKey = o["openai_key"].toString();
-    if (o.contains("openai_model")) openAiModel = o["openai_model"].toString("gpt-4o-mini");
-    if (o.contains("ollama_url")) ollamaUrl = o["ollama_url"].toString("http://localhost:11434");
-    if (o.contains("ollama_model")) ollamaModel = o["ollama_model"].toString("llama3.2");
+
+    if (liveGeminiKey.isEmpty() && liveOpenAiKey.isEmpty()) return false;
+
+    bool changed = false;
+    if (overwriteExisting || (geminiKey.isEmpty() && openAiKey.isEmpty() && groqKey.isEmpty())) {
+        if (liveProvider == "openai" || liveProvider == "gemini") {
+            provider = liveProvider;
+            changed = true;
+        }
+    }
+    if (!liveGeminiKey.isEmpty() && (overwriteExisting || geminiKey.isEmpty())) {
+        geminiKey = liveGeminiKey;
+        if (!liveGeminiModel.isEmpty() && liveGeminiModel != "gemini-2.5-flash" &&
+            liveGeminiModel != "gemini-2.0-flash" && liveGeminiModel != "gemini-1.5-flash" &&
+            liveGeminiModel != "gemini-1.5-pro" && liveGeminiModel != "gemini-flash-lite-latest") {
+            geminiModel = liveGeminiModel;
+        } else if (geminiModel.isEmpty()) {
+            geminiModel = "gemini-3.5-flash-lite";
+        }
+        changed = true;
+    }
+    if (!liveOpenAiKey.isEmpty() && (overwriteExisting || openAiKey.isEmpty())) {
+        openAiKey = liveOpenAiKey;
+        if (!liveOpenAiModel.isEmpty()) openAiModel = liveOpenAiModel;
+        changed = true;
+    }
+
+    if (changed) {
+        saveConfig();
+    }
+    return changed;
 }
 
 void CamAiClient::saveConfig() const {
