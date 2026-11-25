@@ -39,6 +39,7 @@ private slots:
 
 private:
     void setupUi();
+    void updateAiState();
     void reloadPresetsList(const QString &selectId = QString());
     void loadParamsIntoSliders(const CamStyleParams &p);
     CamStyleParams collectParamsFromSliders() const;
@@ -57,6 +58,7 @@ private:
     QLineEdit *promptEdit = nullptr;
     QPushButton *generateAiBtn = nullptr;
     QPushButton *configAiBtn = nullptr;
+    QList<QPushButton *> quickVibeChips;
     QLabel *aiProviderBadge = nullptr;
     QLabel *aiStatusLabel = nullptr;
 

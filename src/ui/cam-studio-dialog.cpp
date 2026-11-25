@@ -1,9 +1,9 @@
 #include "cam-studio-dialog.hpp"
 #include "../ai/cam-ai-client.hpp"
+#include <obs-frontend-api.h>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
-#include <QFormLayout>
 #include <QGroupBox>
 #include <QFrame>
 #include <QMessageBox>
@@ -11,223 +11,10 @@
 #include <QFileDialog>
 #include <QSplitter>
 #include <QScrollArea>
-#include <QCheckBox>
-#include <QPointer>
+#include <QMetaObject>
 #include <cmath>
 
 namespace SteamifyCam {
-
-namespace {
-
-class CamAiSettingsDialog : public QDialog {
-public:
-    explicit CamAiSettingsDialog(QWidget *parent = nullptr) : QDialog(parent) {
-        setWindowTitle(tr("Configurar Provedor de IA — Steamify Cam"));
-        setMinimumWidth(460);
-        setStyleSheet(
-            "QDialog { background-color: #17191e; color: #dcdfe4; }"
-            "QLabel { color: #dcdfe4; font-size: 12px; }"
-            "QLineEdit, QComboBox { background-color: #21252b; color: #ffffff; border: 1px solid #333a4c; border-radius: 5px; padding: 6px; }"
-            "QLineEdit:focus, QComboBox:focus { border-color: #9146FF; }"
-            "QPushButton { background-color: #2c313a; color: #ffffff; border: 1px solid #3e4452; border-radius: 5px; padding: 6px 14px; font-weight: bold; }"
-            "QPushButton:hover { background-color: #3e4452; }"
-        );
-
-        auto *layout = new QVBoxLayout(this);
-        layout->setSpacing(12);
-        layout->setContentsMargins(16, 16, 16, 16);
-
-        auto *title = new QLabel(tr("<b>Escolha a IA para gerar filtros por texto (Vibe Prompt)</b>"), this);
-        title->setStyleSheet("font-size: 13px; color: #ffffff;");
-        layout->addWidget(title);
-
-        auto *form = new QFormLayout();
-        form->setSpacing(8);
-
-        providerCombo = new QComboBox(this);
-        providerCombo->addItem("Google Gemini (Grátis / Rápido)", "gemini");
-        providerCombo->addItem("Groq (Llama 3.3 70B — Grátis / Ultra-rápido)", "groq");
-        providerCombo->addItem("OpenAI (ChatGPT)", "openai");
-        providerCombo->addItem("Ollama Local (100% Offline no seu PC)", "ollama");
-        form->addRow(tr("Provedor:"), providerCombo);
-
-        keyOrUrlEdit = new QLineEdit(this);
-        keyOrUrlEdit->setEchoMode(QLineEdit::Password);
-        keyOrUrlLabel = new QLabel(tr("Chave API:"), this);
-        form->addRow(keyOrUrlLabel, keyOrUrlEdit);
-
-        modelCombo = new QComboBox(this);
-        modelCombo->setEditable(true);
-        form->addRow(tr("Modelo:"), modelCombo);
-
-        auto *showCheck = new QCheckBox(tr("Mostrar chave"), this);
-        showCheck->setStyleSheet("color: #abb2bf; font-size: 11px;");
-        connect(showCheck, &QCheckBox::toggled, this, [this](bool on) {
-            keyOrUrlEdit->setEchoMode(on ? QLineEdit::Normal : QLineEdit::Password);
-        });
-        form->addRow("", showCheck);
-
-        layout->addLayout(form);
-
-        hintLabel = new QLabel(this);
-        hintLabel->setWordWrap(true);
-        hintLabel->setStyleSheet("color: #7f8c8d; font-size: 11px;");
-        layout->addWidget(hintLabel);
-
-        testStatusLabel = new QLabel(this);
-        testStatusLabel->setWordWrap(true);
-        testStatusLabel->setVisible(false);
-        testStatusLabel->setStyleSheet("font-size: 11px; padding: 4px 6px; border-radius: 4px;");
-        layout->addWidget(testStatusLabel);
-
-        auto *btnRow = new QHBoxLayout();
-        testBtn = new QPushButton(tr("Testar Conexão"), this);
-        testBtn->setCursor(Qt::PointingHandCursor);
-        testBtn->setStyleSheet(
-            "QPushButton { background-color: #163b2f; color: #34d399; border: 1px solid #10b981; border-radius: 5px; padding: 7px 14px; font-weight: bold; }"
-            "QPushButton:hover { background-color: #10b981; color: #ffffff; }"
-            "QPushButton:disabled { background-color: #1e222b; color: #636d83; border-color: #2d3340; }"
-        );
-        btnRow->addWidget(testBtn);
-
-        if (CamAiClient::instance().hasSteamifyLiveConfig()) {
-            auto *importLiveBtn = new QPushButton(tr("Puxar do Steamify Live"), this);
-            importLiveBtn->setCursor(Qt::PointingHandCursor);
-            importLiveBtn->setStyleSheet(
-                "QPushButton { background-color: #2e263d; color: #dfd3f7; border: 1px solid #9146FF; border-radius: 5px; padding: 7px 12px; font-weight: bold; font-size: 11px; }"
-                "QPushButton:hover { background-color: #3b2d54; color: #ffffff; }"
-            );
-            connect(importLiveBtn, &QPushButton::clicked, this, [this]() {
-                if (CamAiClient::instance().importFromSteamifyLive(true)) {
-                    int idx = providerCombo->findData(CamAiClient::instance().getProvider());
-                    if (idx >= 0) providerCombo->setCurrentIndex(idx);
-                    refreshFieldsFromProvider();
-                    testStatusLabel->setVisible(true);
-                    testStatusLabel->setText(tr("Configuração de IA importada do Steamify Live!"));
-                    testStatusLabel->setStyleSheet("color: #34d399; background-color: #132a1d; border: 1px solid #10b981; border-radius: 4px; padding: 6px; font-size: 11px; font-weight: bold;");
-                } else {
-                    testStatusLabel->setVisible(true);
-                    testStatusLabel->setText(tr("Nenhuma chave válida encontrada no Steamify Live."));
-                    testStatusLabel->setStyleSheet("color: #fbbf24; background-color: #2e2614; border: 1px solid #d97706; border-radius: 4px; padding: 6px; font-size: 11px;");
-                }
-            });
-            btnRow->addWidget(importLiveBtn);
-        }
-
-        btnRow->addStretch(1);
-        auto *cancelBtn = new QPushButton(tr("Cancelar"), this);
-        auto *saveBtn = new QPushButton(tr("Salvar Configuração"), this);
-        saveBtn->setStyleSheet(
-            "QPushButton { background-color: #9146FF; color: #ffffff; border: none; border-radius: 5px; padding: 7px 16px; font-weight: bold; }"
-            "QPushButton:hover { background-color: #772ce8; }"
-        );
-        btnRow->addWidget(cancelBtn);
-        btnRow->addWidget(saveBtn);
-        layout->addLayout(btnRow);
-
-        auto &ai = CamAiClient::instance();
-        int idx = providerCombo->findData(ai.getProvider());
-        if (idx >= 0) providerCombo->setCurrentIndex(idx);
-        refreshFieldsFromProvider();
-
-        connect(providerCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() {
-            refreshFieldsFromProvider();
-            if (testStatusLabel) testStatusLabel->setVisible(false);
-        });
-        connect(testBtn, &QPushButton::clicked, this, [this]() {
-            QString prov = providerCombo->currentData().toString();
-            testBtn->setEnabled(false);
-            testBtn->setText(tr("Testando..."));
-            testStatusLabel->setVisible(true);
-            testStatusLabel->setText(tr("Testando conexão com a IA..."));
-            testStatusLabel->setStyleSheet("color: #fbbf24; background-color: #2e2614; border: 1px solid #d97706; border-radius: 4px; padding: 6px; font-size: 11px;");
-
-            QPointer<CamAiSettingsDialog> self(this);
-            CamAiClient::instance().testConnection(prov, keyOrUrlEdit->text(), modelCombo->currentText(),
-                [self](bool ok, const QString &msg) {
-                    if (!self) return;
-                    self->testBtn->setEnabled(true);
-                    self->testBtn->setText(tr("Testar Conexão"));
-                    self->testStatusLabel->setVisible(true);
-                    self->testStatusLabel->setText(msg);
-                    if (ok) {
-                        self->testStatusLabel->setStyleSheet("color: #34d399; background-color: #132a1d; border: 1px solid #10b981; border-radius: 4px; padding: 6px; font-size: 11px; font-weight: bold;");
-                    } else {
-                        self->testStatusLabel->setStyleSheet("color: #fca5a5; background-color: #3b1818; border: 1px solid #b91c1c; border-radius: 4px; padding: 6px; font-size: 11px;");
-                    }
-                });
-        });
-        connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
-        connect(saveBtn, &QPushButton::clicked, this, [this]() {
-            auto &aiClient = CamAiClient::instance();
-            QString prov = providerCombo->currentData().toString();
-            aiClient.setProvider(prov);
-            if (prov == "gemini") {
-                aiClient.setGeminiKey(keyOrUrlEdit->text());
-                aiClient.setGeminiModel(modelCombo->currentText());
-            } else if (prov == "groq") {
-                aiClient.setGroqKey(keyOrUrlEdit->text());
-                aiClient.setGroqModel(modelCombo->currentText());
-            } else if (prov == "openai") {
-                aiClient.setOpenAiKey(keyOrUrlEdit->text());
-                aiClient.setOpenAiModel(modelCombo->currentText());
-            } else {
-                aiClient.setOllamaUrl(keyOrUrlEdit->text());
-                aiClient.setOllamaModel(modelCombo->currentText());
-            }
-            accept();
-        });
-    }
-
-private:
-    void refreshFieldsFromProvider() {
-        auto &ai = CamAiClient::instance();
-        QString prov = providerCombo->currentData().toString();
-        modelCombo->clear();
-
-        if (prov == "ollama") {
-            keyOrUrlLabel->setText(tr("URL Ollama:"));
-            keyOrUrlEdit->setEchoMode(QLineEdit::Normal);
-            keyOrUrlEdit->setText(ai.getOllamaUrl().isEmpty() ? "http://localhost:11434" : ai.getOllamaUrl());
-            modelCombo->addItems({"llama3.2", "qwen2.5"});
-            modelCombo->setCurrentText(ai.getOllamaModel().isEmpty() ? "llama3.2" : ai.getOllamaModel());
-            hintLabel->setText(tr("Roda 100% offline se você tiver o Ollama rodando localmente."));
-        } else if (prov == "groq") {
-            keyOrUrlLabel->setText(tr("Groq API Key:"));
-            keyOrUrlEdit->setEchoMode(QLineEdit::Password);
-            keyOrUrlEdit->setText(ai.getGroqKey());
-            modelCombo->addItems({"llama-3.3-70b-versatile", "llama-3.1-8b-instant"});
-            modelCombo->setCurrentText(ai.getGroqModel().isEmpty() ? "llama-3.3-70b-versatile" : ai.getGroqModel());
-            hintLabel->setText(tr("Chave gratuita disponível em console.groq.com (resposta instantânea)."));
-        } else if (prov == "openai") {
-            keyOrUrlLabel->setText(tr("OpenAI API Key:"));
-            keyOrUrlEdit->setEchoMode(QLineEdit::Password);
-            keyOrUrlEdit->setText(ai.getOpenAiKey());
-            modelCombo->addItems({"gpt-4o-mini", "gpt-4.1-mini"});
-            modelCombo->setCurrentText(ai.getOpenAiModel().isEmpty() ? "gpt-4o-mini" : ai.getOpenAiModel());
-            hintLabel->setText(tr("Chave gerada em platform.openai.com."));
-        } else {
-            keyOrUrlLabel->setText(tr("Gemini API Key:"));
-            keyOrUrlEdit->setEchoMode(QLineEdit::Password);
-            keyOrUrlEdit->setText(ai.getGeminiKey());
-            modelCombo->addItems({"gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"});
-            QString curGem = ai.getGeminiModel();
-            if (curGem.isEmpty() || curGem == "gemini-2.5-flash") curGem = "gemini-3.5-flash-lite";
-            modelCombo->setCurrentText(curGem);
-            hintLabel->setText(tr("Chave gratuita disponível em aistudio.google.com (3.5-flash-lite, 3.8-flash, 3.6-flash)."));
-        }
-    }
-
-    QComboBox *providerCombo = nullptr;
-    QLabel *keyOrUrlLabel = nullptr;
-    QLineEdit *keyOrUrlEdit = nullptr;
-    QComboBox *modelCombo = nullptr;
-    QLabel *hintLabel = nullptr;
-    QLabel *testStatusLabel = nullptr;
-    QPushButton *testBtn = nullptr;
-};
-
-} // namespace
 
 CamStudioDialog::CamStudioDialog(obs_source_t *initialTarget, QWidget *parent)
     : QDialog(parent), preferredTarget(initialTarget) {
@@ -393,10 +180,11 @@ void CamStudioDialog::setupUi() {
             promptEdit->setFocus();
         });
         chipsRow->addWidget(chip);
+        quickVibeChips.append(chip);
     }
     chipsRow->addStretch(1);
 
-    aiProviderBadge = new QLabel(CamAiClient::instance().currentProviderDisplay(), aiGroup);
+    aiProviderBadge = new QLabel(aiGroup);
     aiProviderBadge->setStyleSheet("color: #7f8c8d; font-size: 10px;");
     chipsRow->addWidget(aiProviderBadge);
     aiLayout->addLayout(chipsRow);
@@ -405,6 +193,8 @@ void CamStudioDialog::setupUi() {
     aiStatusLabel->setWordWrap(true);
     aiStatusLabel->setStyleSheet("color: #7f8c8d; font-size: 11px;");
     aiLayout->addWidget(aiStatusLabel);
+
+    updateAiState();
 
     root->addWidget(aiGroup);
 
@@ -737,10 +527,39 @@ void CamStudioDialog::onSliderChanged() {
     }
 }
 
+void CamStudioDialog::updateAiState() {
+    auto &ai = CamAiClient::instance();
+    ai.loadConfig();
+    bool ready = ai.isConfigured();
+
+    promptEdit->setEnabled(ready);
+    generateAiBtn->setEnabled(ready);
+    for (QPushButton *chip : quickVibeChips) {
+        chip->setEnabled(ready);
+    }
+
+    aiProviderBadge->setText(ai.currentProviderDisplay());
+    if (ready) {
+        promptEdit->setPlaceholderText(tr("Ex: clima de filme de terror anos 80 azulado com contraste forte e leve grão..."));
+        aiProviderBadge->setStyleSheet("color: #34d399; font-size: 10px; font-weight: bold;");
+        configAiBtn->setText(tr("Configurar IA"));
+        if (aiStatusLabel->text().contains("Steamify Live")) {
+            aiStatusLabel->clear();
+        }
+    } else {
+        promptEdit->setPlaceholderText(tr("Bloqueado: configure a IA no plugin principal (Steamify Live) para liberar..."));
+        aiProviderBadge->setStyleSheet("color: #fbbf24; font-size: 10px; font-weight: bold;");
+        configAiBtn->setText(tr("Configurar IA (Steamify Live)"));
+        aiStatusLabel->setText(tr("Criador com IA bloqueado: ele usa a chave configurada no plugin principal Steamify Live."));
+        aiStatusLabel->setStyleSheet("color: #fbbf24; font-size: 11px;");
+    }
+}
+
 void CamStudioDialog::onGenerateAiClicked() {
+    updateAiState();
     if (!CamAiClient::instance().isConfigured()) {
         onConfigureAiClicked();
-        if (!CamAiClient::instance().isConfigured()) return;
+        return;
     }
 
     QString prompt = promptEdit->text().trimmed();
@@ -759,10 +578,34 @@ void CamStudioDialog::onGenerateAiClicked() {
 }
 
 void CamStudioDialog::onConfigureAiClicked() {
-    CamAiSettingsDialog dlg(this);
-    if (dlg.exec() == QDialog::Accepted) {
-        aiProviderBadge->setText(CamAiClient::instance().currentProviderDisplay());
+    QWidget *dock = nullptr;
+    if (QWidget *mainWin = static_cast<QWidget *>(obs_frontend_get_main_window())) {
+        const auto children = mainWin->findChildren<QWidget *>();
+        for (QWidget *w : children) {
+            if (QString::fromLatin1(w->metaObject()->className()).contains("MultiStreamDock")) {
+                dock = w;
+                break;
+            }
+        }
     }
+
+    if (dock && QMetaObject::invokeMethod(dock, "onOpenAiSettingsDialog", Qt::DirectConnection)) {
+        updateAiState();
+        return;
+    }
+
+    QMessageBox::information(
+        this,
+        tr("Configurar IA no Steamify Live"),
+        tr("A geração de filtros por IA do Steamify Cam usa exclusivamente a configuração do plugin principal <b>Steamify Live</b>.<br><br>"
+           "<b>Como configurar:</b><br>"
+           "1. Certifique-se de que o plugin <b>Steamify Live</b> está instalado e ativo no OBS.<br>"
+           "2. Abra o painel <b>Steamify Live</b> no OBS (menu <i>Painéis &gt; Steamify Live</i>).<br>"
+           "3. Clique no botão <b>Configurar IA</b> (ícone de estrelas ✨) na barra inferior.<br>"
+           "4. Escolha <b>Google Gemini</b> (grátis) ou <b>OpenAI</b>, cole sua chave API e clique em <b>Salvar</b>.<br><br>"
+           "Assim que salvar lá, o Criador com IA será liberado aqui automaticamente.")
+    );
+    updateAiState();
 }
 
 void CamStudioDialog::onSavePresetClicked() {
