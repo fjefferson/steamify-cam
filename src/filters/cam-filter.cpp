@@ -1,48 +1,19 @@
 #include "cam-filter.hpp"
 #include <obs-module.h>
+#include <util/platform.h>
 #include <graphics/vec2.h>
 #include <graphics/vec3.h>
+#include <mutex>
+#include <vector>
+#include <algorithm>
 #include <cstring>
 
 namespace SteamifyCam {
 
 namespace {
 
-struct StylePreset {
-    const char *id;
-    const char *labelKey;
-    float brightness;
-    float contrast;
-    float saturation;
-    float temperature;
-    float tint;
-    float skinSmooth;
-    float glow;
-    float vignette;
-    float grain;
-    float shadowR, shadowG, shadowB;
-    float highlightR, highlightG, highlightB;
-    float splitTone;
-};
-
-constexpr StylePreset kPresets[] = {
-    {"custom", "Preset.Custom", 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-     0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.0f},
-    {"natural_glow", "Preset.NaturalGlow", 0.04f, 1.06f, 1.08f, 0.08f, 0.02f, 0.45f, 0.30f, 0.15f, 0.0f,
-     0.50f, 0.48f, 0.52f, 0.98f, 0.92f, 0.85f, 0.15f},
-    {"golden_hour", "Preset.GoldenHour", 0.05f, 1.12f, 1.18f, 0.35f, 0.06f, 0.35f, 0.40f, 0.25f, 0.05f,
-     0.55f, 0.35f, 0.22f, 1.00f, 0.85f, 0.55f, 0.45f},
-    {"teal_orange", "Preset.TealOrange", 0.0f, 1.18f, 1.12f, -0.05f, -0.02f, 0.20f, 0.15f, 0.35f, 0.08f,
-     0.15f, 0.55f, 0.65f, 1.00f, 0.68f, 0.35f, 0.60f},
-    {"cyber_neon", "Preset.CyberNeon", 0.02f, 1.24f, 1.32f, -0.22f, 0.28f, 0.25f, 0.45f, 0.45f, 0.10f,
-     0.45f, 0.18f, 0.85f, 0.25f, 0.92f, 1.00f, 0.65f},
-    {"bw_drama", "Preset.BwDrama", 0.02f, 1.35f, 0.0f, 0.0f, 0.0f, 0.20f, 0.15f, 0.55f, 0.25f,
-     0.50f, 0.50f, 0.50f, 0.50f, 0.50f, 0.50f, 0.0f},
-    {"retro_90s", "Preset.Retro90s", 0.03f, 0.94f, 0.88f, 0.16f, -0.08f, 0.15f, 0.25f, 0.40f, 0.35f,
-     0.32f, 0.45f, 0.35f, 0.95f, 0.88f, 0.72f, 0.35f},
-    {"horror_cold", "Preset.HorrorCold", -0.06f, 1.28f, 0.65f, -0.35f, -0.10f, 0.0f, 0.10f, 0.70f, 0.30f,
-     0.12f, 0.26f, 0.45f, 0.65f, 0.80f, 0.95f, 0.55f},
-};
+constexpr int kTimerRingSize = 4;
+constexpr int kSampleEveryFrames = 10;
 
 struct CamStyleFilter {
     obs_source_t *context = nullptr;
@@ -63,6 +34,16 @@ struct CamStyleFilter {
     gs_eparam_t *paramHighlightTint = nullptr;
     gs_eparam_t *paramSplitTone = nullptr;
 
+    // Hardware GPU timer ring (non-blocking across frames)
+    gs_timer_t *gpuTimers[kTimerRingSize] = {};
+    gs_timer_range_t *gpuRanges[kTimerRingSize] = {};
+    bool timerArmed[kTimerRingSize] = {};
+    int timerSlot = 0;
+    int frameCounter = 0;
+    double smoothedGpuMs = 0.0;
+    double smoothedCpuMs = 0.0;
+
+    QString presetId = "natural_glow";
     float brightness = 0.0f;
     float contrast = 1.0f;
     float saturation = 1.0f;
@@ -78,17 +59,12 @@ struct CamStyleFilter {
     float elapsedTime = 0.0f;
 };
 
-const StylePreset *findPreset(const char *id) {
-    if (!id) return nullptr;
-    for (const auto &p : kPresets) {
-        if (std::strcmp(p.id, id) == 0) {
-            return &p;
-        }
-    }
-    return nullptr;
-}
+std::mutex g_filtersMutex;
+std::vector<CamStyleFilter *> g_activeFilters;
+std::function<void(obs_source_t *)> g_openStudioCb;
 
-void applyPresetToSettings(obs_data_t *settings, const StylePreset &p) {
+void applyPresetToObsData(obs_data_t *settings, const CamStyleParams &p) {
+    obs_data_set_string(settings, "preset", p.id.toUtf8().constData());
     obs_data_set_double(settings, "brightness", p.brightness);
     obs_data_set_double(settings, "contrast", p.contrast);
     obs_data_set_double(settings, "saturation", p.saturation);
@@ -109,12 +85,19 @@ void applyPresetToSettings(obs_data_t *settings, const StylePreset &p) {
 
 bool onPresetModified(obs_properties_t *, obs_property_t *, obs_data_t *settings) {
     const char *presetId = obs_data_get_string(settings, "preset");
-    const StylePreset *p = findPreset(presetId);
-    if (!p || std::strcmp(p->id, "custom") == 0) {
+    if (!presetId || std::strcmp(presetId, "custom") == 0) {
         return false;
     }
-    applyPresetToSettings(settings, *p);
+    const CamStyleParams *p = CamPresetManager::instance().findById(QString::fromUtf8(presetId));
+    if (!p) return false;
+    applyPresetToObsData(settings, *p);
     return true;
+}
+
+bool onOpenStudioButtonClicked(obs_properties_t *, obs_property_t *, void *data) {
+    auto *filter = static_cast<CamStyleFilter *>(data);
+    openStudioForFilter(filter ? filter->context : nullptr);
+    return false;
 }
 
 const char *camStyleGetName(void *) {
@@ -123,6 +106,8 @@ const char *camStyleGetName(void *) {
 
 void camStyleUpdate(void *data, obs_data_t *settings) {
     auto *filter = static_cast<CamStyleFilter *>(data);
+    std::lock_guard<std::mutex> lock(g_filtersMutex);
+    filter->presetId = QString::fromUtf8(obs_data_get_string(settings, "preset"));
     filter->brightness = static_cast<float>(obs_data_get_double(settings, "brightness"));
     filter->contrast = static_cast<float>(obs_data_get_double(settings, "contrast"));
     filter->saturation = static_cast<float>(obs_data_get_double(settings, "saturation"));
@@ -149,6 +134,11 @@ void *camStyleCreate(obs_data_t *settings, obs_source_t *source) {
     if (effectPath) {
         obs_enter_graphics();
         filter->effect = gs_effect_create_from_file(effectPath, nullptr);
+        for (int i = 0; i < kTimerRingSize; ++i) {
+            filter->gpuTimers[i] = gs_timer_create();
+            filter->gpuRanges[i] = gs_timer_range_create();
+            filter->timerArmed[i] = false;
+        }
         obs_leave_graphics();
         bfree(effectPath);
     }
@@ -172,6 +162,11 @@ void *camStyleCreate(obs_data_t *settings, obs_source_t *source) {
         blog(LOG_ERROR, "[steamify-cam] Falha ao carregar effects/steamify_cam.effect");
     }
 
+    {
+        std::lock_guard<std::mutex> lock(g_filtersMutex);
+        g_activeFilters.push_back(filter);
+    }
+
     camStyleUpdate(filter, settings);
     return filter;
 }
@@ -180,44 +175,89 @@ void camStyleDestroy(void *data) {
     auto *filter = static_cast<CamStyleFilter *>(data);
     if (!filter) return;
 
-    if (filter->effect) {
-        obs_enter_graphics();
-        gs_effect_destroy(filter->effect);
-        obs_leave_graphics();
+    {
+        std::lock_guard<std::mutex> lock(g_filtersMutex);
+        g_activeFilters.erase(std::remove(g_activeFilters.begin(), g_activeFilters.end(), filter), g_activeFilters.end());
     }
+
+    obs_enter_graphics();
+    if (filter->effect) {
+        gs_effect_destroy(filter->effect);
+    }
+    for (int i = 0; i < kTimerRingSize; ++i) {
+        if (filter->gpuTimers[i]) gs_timer_destroy(filter->gpuTimers[i]);
+        if (filter->gpuRanges[i]) gs_timer_range_destroy(filter->gpuRanges[i]);
+    }
+    obs_leave_graphics();
+
     delete filter;
 }
 
 void camStyleDefaults(obs_data_t *settings) {
+    const auto builtIns = CamPresetManager::instance().getBuiltInPresets();
+    if (!builtIns.isEmpty()) {
+        applyPresetToObsData(settings, builtIns.first());
+    } else {
+        obs_data_set_default_string(settings, "preset", "natural_glow");
+        obs_data_set_default_double(settings, "contrast", 1.0);
+        obs_data_set_default_double(settings, "saturation", 1.0);
+    }
+
     obs_data_set_default_string(settings, "preset", "natural_glow");
-    const StylePreset &def = kPresets[1];
-    obs_data_set_default_double(settings, "brightness", def.brightness);
-    obs_data_set_default_double(settings, "contrast", def.contrast);
-    obs_data_set_default_double(settings, "saturation", def.saturation);
-    obs_data_set_default_double(settings, "temperature", def.temperature);
-    obs_data_set_default_double(settings, "tint", def.tint);
-    obs_data_set_default_double(settings, "skin_smooth", def.skinSmooth);
-    obs_data_set_default_double(settings, "glow_amount", def.glow);
-    obs_data_set_default_double(settings, "vignette_amount", def.vignette);
-    obs_data_set_default_double(settings, "grain_amount", def.grain);
-    obs_data_set_default_double(settings, "shadow_r", def.shadowR);
-    obs_data_set_default_double(settings, "shadow_g", def.shadowG);
-    obs_data_set_default_double(settings, "shadow_b", def.shadowB);
-    obs_data_set_default_double(settings, "highlight_r", def.highlightR);
-    obs_data_set_default_double(settings, "highlight_g", def.highlightG);
-    obs_data_set_default_double(settings, "highlight_b", def.highlightB);
-    obs_data_set_default_double(settings, "split_tone_amount", def.splitTone);
+    obs_data_set_default_double(settings, "brightness", 0.04);
+    obs_data_set_default_double(settings, "contrast", 1.06);
+    obs_data_set_default_double(settings, "saturation", 1.08);
+    obs_data_set_default_double(settings, "temperature", 0.08);
+    obs_data_set_default_double(settings, "tint", 0.02);
+    obs_data_set_default_double(settings, "skin_smooth", 0.45);
+    obs_data_set_default_double(settings, "glow_amount", 0.30);
+    obs_data_set_default_double(settings, "vignette_amount", 0.15);
+    obs_data_set_default_double(settings, "grain_amount", 0.0);
+    obs_data_set_default_double(settings, "shadow_r", 0.50);
+    obs_data_set_default_double(settings, "shadow_g", 0.48);
+    obs_data_set_default_double(settings, "shadow_b", 0.52);
+    obs_data_set_default_double(settings, "highlight_r", 0.98);
+    obs_data_set_default_double(settings, "highlight_g", 0.92);
+    obs_data_set_default_double(settings, "highlight_b", 0.85);
+    obs_data_set_default_double(settings, "split_tone_amount", 0.15);
 }
 
-obs_properties_t *camStyleProperties(void *) {
+obs_properties_t *camStyleProperties(void *data) {
+    auto *filter = static_cast<CamStyleFilter *>(data);
     obs_properties_t *props = obs_properties_create();
+
+    obs_properties_add_button(
+        props, "open_studio_btn",
+        obs_module_text("Prop.OpenStudio"),
+        onOpenStudioButtonClicked
+    );
+
+    if (filter) {
+        double gpuMs = 0.0;
+        double cpuMs = 0.0;
+        {
+            std::lock_guard<std::mutex> lock(g_filtersMutex);
+            gpuMs = filter->smoothedGpuMs;
+            cpuMs = filter->smoothedCpuMs;
+        }
+        QString perfText = QString("GPU: %1 ms/frame  |  CPU: %2 ms/frame")
+                               .arg(QString::number(gpuMs, 'f', 2), QString::number(cpuMs, 'f', 2));
+        obs_data_t *curSettings = obs_source_get_settings(filter->context);
+        if (curSettings) {
+            obs_data_set_string(curSettings, "perf_info", perfText.toUtf8().constData());
+            obs_data_release(curSettings);
+        }
+        obs_properties_add_text(props, "perf_info", obs_module_text("Prop.PerfInfo"), OBS_TEXT_INFO);
+    }
 
     obs_property_t *presetProp = obs_properties_add_list(
         props, "preset", obs_module_text("Prop.Preset"),
         OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING
     );
-    for (const auto &p : kPresets) {
-        obs_property_list_add_string(presetProp, obs_module_text(p.labelKey), p.id);
+    obs_property_list_add_string(presetProp, obs_module_text("Preset.Custom"), "custom");
+    for (const auto &p : CamPresetManager::instance().getAllPresets()) {
+        QString label = p.isAiGenerated ? QString("[IA] %1").arg(p.name) : p.name;
+        obs_property_list_add_string(presetProp, label.toUtf8().constData(), p.id.toUtf8().constData());
     }
     obs_property_set_modified_callback(presetProp, onPresetModified);
 
@@ -263,7 +303,40 @@ void camStyleVideoRender(void *data, gs_effect_t *) {
         return;
     }
 
+    uint64_t cpuStartNs = os_gettime_ns();
+
+    filter->frameCounter++;
+    bool sampleThisFrame = (filter->frameCounter % kSampleEveryFrames) == 0;
+    int writeSlot = filter->timerSlot;
+    int readSlot = (filter->timerSlot + 1) % kTimerRingSize;
+
+    // Read GPU timer result from 30+ frames ago (already retired by GPU, zero stall)
+    if (sampleThisFrame && filter->timerArmed[readSlot] && filter->gpuTimers[readSlot] && filter->gpuRanges[readSlot]) {
+        bool disjoint = true;
+        uint64_t freq = 0;
+        uint64_t ticks = 0;
+        if (gs_timer_range_get_data(filter->gpuRanges[readSlot], &disjoint, &freq) && !disjoint && freq > 0) {
+            if (gs_timer_get_data(filter->gpuTimers[readSlot], &ticks)) {
+                double ms = (static_cast<double>(ticks) * 1000.0) / static_cast<double>(freq);
+                std::lock_guard<std::mutex> lock(g_filtersMutex);
+                filter->smoothedGpuMs = (filter->smoothedGpuMs <= 0.0001)
+                    ? ms
+                    : (filter->smoothedGpuMs * 0.8 + ms * 0.2);
+            }
+        }
+        filter->timerArmed[readSlot] = false;
+    }
+
+    if (sampleThisFrame && filter->gpuTimers[writeSlot] && filter->gpuRanges[writeSlot]) {
+        gs_timer_range_begin(filter->gpuRanges[writeSlot]);
+        gs_timer_begin(filter->gpuTimers[writeSlot]);
+    }
+
     if (!obs_source_process_filter_begin(filter->context, GS_RGBA, OBS_ALLOW_DIRECT_RENDERING)) {
+        if (sampleThisFrame && filter->gpuTimers[writeSlot] && filter->gpuRanges[writeSlot]) {
+            gs_timer_end(filter->gpuTimers[writeSlot]);
+            gs_timer_range_end(filter->gpuRanges[writeSlot]);
+        }
         return;
     }
 
@@ -284,6 +357,22 @@ void camStyleVideoRender(void *data, gs_effect_t *) {
     if (filter->paramSplitTone) gs_effect_set_float(filter->paramSplitTone, filter->splitTone);
 
     obs_source_process_filter_end(filter->context, filter->effect, 0, 0);
+
+    if (sampleThisFrame && filter->gpuTimers[writeSlot] && filter->gpuRanges[writeSlot]) {
+        gs_timer_end(filter->gpuTimers[writeSlot]);
+        gs_timer_range_end(filter->gpuRanges[writeSlot]);
+        filter->timerArmed[writeSlot] = true;
+        filter->timerSlot = (writeSlot + 1) % kTimerRingSize;
+    }
+
+    uint64_t cpuElapsedNs = os_gettime_ns() - cpuStartNs;
+    double cpuMs = static_cast<double>(cpuElapsedNs) / 1000000.0;
+    {
+        std::lock_guard<std::mutex> lock(g_filtersMutex);
+        filter->smoothedCpuMs = (filter->smoothedCpuMs <= 0.0001)
+            ? cpuMs
+            : (filter->smoothedCpuMs * 0.9 + cpuMs * 0.1);
+    }
 }
 
 obs_source_info createCamStyleSourceInfo() {
@@ -307,6 +396,94 @@ obs_source_info createCamStyleSourceInfo() {
 void registerCamFilters() {
     obs_source_info styleInfo = createCamStyleSourceInfo();
     obs_register_source(&styleInfo);
+}
+
+void setOpenStudioCallback(std::function<void(obs_source_t *targetFilter)> cb) {
+    std::lock_guard<std::mutex> lock(g_filtersMutex);
+    g_openStudioCb = std::move(cb);
+}
+
+void openStudioForFilter(obs_source_t *targetFilter) {
+    std::function<void(obs_source_t *)> cb;
+    {
+        std::lock_guard<std::mutex> lock(g_filtersMutex);
+        cb = g_openStudioCb;
+    }
+    if (cb) {
+        cb(targetFilter);
+    }
+}
+
+QList<CamFilterInstanceInfo> getActiveCamFilters() {
+    QList<CamFilterInstanceInfo> list;
+    std::lock_guard<std::mutex> lock(g_filtersMutex);
+    for (CamStyleFilter *f : g_activeFilters) {
+        if (!f || !f->context) continue;
+        CamFilterInstanceInfo info;
+        info.filterSource = f->context;
+        const char *fName = obs_source_get_name(f->context);
+        info.filterName = fName ? QString::fromUtf8(fName) : QString("Steamify Cam");
+        obs_source_t *parent = obs_filter_get_parent(f->context);
+        const char *pName = parent ? obs_source_get_name(parent) : nullptr;
+        info.parentName = pName ? QString::fromUtf8(pName) : QString("Fonte");
+        info.presetId = f->presetId;
+        info.gpuMs = f->smoothedGpuMs;
+        info.cpuMs = f->smoothedCpuMs;
+        list.append(info);
+    }
+    return list;
+}
+
+bool applyStyleToCamFilter(obs_source_t *filterSource, const CamStyleParams &params) {
+    if (!filterSource) return false;
+    {
+        std::lock_guard<std::mutex> lock(g_filtersMutex);
+        bool found = false;
+        for (CamStyleFilter *f : g_activeFilters) {
+            if (f && f->context == filterSource) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) return false;
+    }
+
+    obs_data_t *settings = obs_source_get_settings(filterSource);
+    if (!settings) return false;
+
+    applyPresetToObsData(settings, params);
+    obs_source_update(filterSource, settings);
+    obs_data_release(settings);
+    return true;
+}
+
+CamStyleParams readStyleFromCamFilter(obs_source_t *filterSource) {
+    CamStyleParams p;
+    if (!filterSource) return p;
+
+    obs_data_t *settings = obs_source_get_settings(filterSource);
+    if (!settings) return p;
+
+    p.id = QString::fromUtf8(obs_data_get_string(settings, "preset"));
+    p.brightness = obs_data_get_double(settings, "brightness");
+    p.contrast = obs_data_get_double(settings, "contrast");
+    p.saturation = obs_data_get_double(settings, "saturation");
+    p.temperature = obs_data_get_double(settings, "temperature");
+    p.tint = obs_data_get_double(settings, "tint");
+    p.skinSmooth = obs_data_get_double(settings, "skin_smooth");
+    p.glow = obs_data_get_double(settings, "glow_amount");
+    p.vignette = obs_data_get_double(settings, "vignette_amount");
+    p.grain = obs_data_get_double(settings, "grain_amount");
+    p.shadowR = obs_data_get_double(settings, "shadow_r");
+    p.shadowG = obs_data_get_double(settings, "shadow_g");
+    p.shadowB = obs_data_get_double(settings, "shadow_b");
+    p.highlightR = obs_data_get_double(settings, "highlight_r");
+    p.highlightG = obs_data_get_double(settings, "highlight_g");
+    p.highlightB = obs_data_get_double(settings, "highlight_b");
+    p.splitTone = obs_data_get_double(settings, "split_tone_amount");
+    obs_data_release(settings);
+    p.clamp();
+    return p;
 }
 
 } // namespace SteamifyCam

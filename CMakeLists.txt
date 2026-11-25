@@ -27,7 +27,7 @@ endif()
 
 if(ENABLE_QT)
   find_package(Qt6 COMPONENTS Widgets Core Gui Network REQUIRED)
-  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE Qt6::Core Qt6::Widgets Qt6::Gui Qt6::Network)
+  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE Qt6::Core Qt6::Widgets Qt6::Gui Qt6::Network winhttp)
   set_target_properties(
     ${CMAKE_PROJECT_NAME}
     PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON
@@ -39,19 +39,31 @@ target_sources(
   PRIVATE
     src/plugin-main.cpp
     src/version.hpp
+    src/net/http-request.hpp
+    src/net/http-request.cpp
+    src/presets/cam-presets.hpp
+    src/presets/cam-presets.cpp
+    src/ai/cam-ai-client.hpp
+    src/ai/cam-ai-client.cpp
     src/filters/cam-filter.hpp
     src/filters/cam-filter.cpp
+    src/ui/cam-studio-dialog.hpp
+    src/ui/cam-studio-dialog.cpp
 )
 
 target_include_directories(
   ${CMAKE_PROJECT_NAME}
   PRIVATE
     src
+    src/net
+    src/presets
+    src/ai
     src/filters
+    src/ui
 )
 
 if(MSVC)
-  target_compile_options(${CMAKE_PROJECT_NAME} PRIVATE /utf-8)
+    target_compile_options(${CMAKE_PROJECT_NAME} PRIVATE /utf-8)
 endif()
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})

@@ -11,7 +11,7 @@ Plugin nativo para **OBS Studio** com filtros de webcam estilo Instagram, efeito
 
 ## 🗺️ Fases de Desenvolvimento
 
-### 🚀 v0.1.0 — Fundação & Motor Visual GPU (Atual / MVP)
+### 🚀 v0.1.0 — Fundação & Motor Visual GPU (Entregue)
 - [x] Repositório e build standalone (`steamify-cam.dll`) para OBS Studio.
 - [x] Filtro nativo empilhável **`Steamify Cam — Visual & Cor`** rodando 100% na GPU (`.effect`).
 - [x] **Motor de Beleza & Estética:**
@@ -20,9 +20,9 @@ Plugin nativo para **OBS Studio** com filtros de webcam estilo Instagram, efeito
   - Temperatura, matiz, brilho, contraste, saturação, split-toning (sombras/luzes), vinheta e grão de filme animado.
 - [x] **Presets Prontos:** *Natural Glow*, *Golden Hour*, *Cinema Teal & Orange*, *Cyber Neon*, *P&B Dramático*, *Retro Filme 90s*, *Terror / Sombrio*.
 
-### 🪄 v0.2.0 — IA Generativa ("Vibe Prompt") & Estúdio de Presets
-- [ ] **Criador de Filtros por Texto (IA):** O usuário digita *"clima de filme de terror anos 80 azulado"* e a IA gera os parâmetros do shader automaticamente.
-- [ ] **Janela Visual de Presets & Medidor de GPU (`ms`):** Editor moderno Qt6 com importação/exportação de presets e medidor de tempo de GPU por filtro.
+### 🪄 v0.2.0 — IA Generativa ("Vibe Prompt") & Estúdio de Presets (Entregue)
+- [x] **Criador de Filtros por Texto (IA):** O usuário digita *"clima de filme de terror anos 80 azulado"* e a IA (Gemini, Groq, OpenAI ou Ollama Local) gera os parâmetros do shader automaticamente e aplica ao vivo.
+- [x] **Janela Visual de Presets & Medidor de GPU (`ms`):** Editor moderno Qt6 acessível via botão no filtro ou menu *Ferramentas*, com importação/exportação JSON e medidor de tempo real de GPU (`gs_timer_t`) e CPU por filtro.
 
 ### 🎬 v0.3.0 — IA de Fundo & Câmera Inteligente (ONNX Runtime + DirectML)
 - [ ] **Filtro `Steamify Cam — Modo Retrato / Fundo (IA)`:**
