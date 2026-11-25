@@ -1,0 +1,149 @@
+uniform float4x4 ViewProj;
+uniform texture2d image;
+
+uniform float2 texel_size;
+uniform float brightness;
+uniform float contrast;
+uniform float saturation;
+uniform float temperature;
+uniform float tint;
+uniform float skin_smooth;
+uniform float glow_amount;
+uniform float vignette_amount;
+uniform float grain_amount;
+uniform float time_sec;
+uniform float3 shadow_tint;
+uniform float3 highlight_tint;
+uniform float split_tone_amount;
+
+sampler_state textureSampler {
+    Filter   = Linear;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+
+struct VertData {
+    float4 pos : POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+    VertData vert_out;
+    vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+    vert_out.uv  = v_in.uv;
+    return vert_out;
+}
+
+float hash12(float2 p)
+{
+    float3 p3 = frac(float3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.x + p3.y) * p3.z);
+}
+
+float4 sampleSmoothTap(float2 uv, float3 center, float sharpness)
+{
+    float3 s = image.Sample(textureSampler, uv).rgb;
+    float3 d = s - center;
+    float w = exp(-dot(d, d) * sharpness);
+    return float4(s * w, w);
+}
+
+float3 applySkinSmooth(float2 uv, float3 center)
+{
+    if (skin_smooth <= 0.001) {
+        return center;
+    }
+
+    float radius = 1.0 + skin_smooth * 2.5;
+    float2 off1 = texel_size * radius;
+    float2 off2 = texel_size * (radius * 2.0);
+    float sharpness = lerp(45.0, 18.0, skin_smooth);
+
+    float4 acc = float4(center, 1.0);
+    acc += sampleSmoothTap(uv + float2( off1.x,  0.0), center, sharpness);
+    acc += sampleSmoothTap(uv + float2(-off1.x,  0.0), center, sharpness);
+    acc += sampleSmoothTap(uv + float2( 0.0,  off1.y), center, sharpness);
+    acc += sampleSmoothTap(uv + float2( 0.0, -off1.y), center, sharpness);
+    acc += sampleSmoothTap(uv + float2( off2.x,  off2.y), center, sharpness);
+    acc += sampleSmoothTap(uv + float2(-off2.x,  off2.y), center, sharpness);
+    acc += sampleSmoothTap(uv + float2( off2.x, -off2.y), center, sharpness);
+    acc += sampleSmoothTap(uv + float2(-off2.x, -off2.y), center, sharpness);
+
+    float3 smoothed = acc.rgb / acc.a;
+    return lerp(center, smoothed, skin_smooth * 0.9);
+}
+
+float3 applySoftGlow(float2 uv, float3 col)
+{
+    if (glow_amount <= 0.001) {
+        return col;
+    }
+
+    float2 g = texel_size * 4.5;
+    float3 blur =
+        image.Sample(textureSampler, uv + float2( g.x,  g.y)).rgb +
+        image.Sample(textureSampler, uv + float2(-g.x,  g.y)).rgb +
+        image.Sample(textureSampler, uv + float2( g.x, -g.y)).rgb +
+        image.Sample(textureSampler, uv + float2(-g.x, -g.y)).rgb;
+    blur *= 0.25;
+
+    float3 glowCol = 1.0 - (1.0 - col) * (1.0 - blur * 0.65);
+    return lerp(col, glowCol, glow_amount * 0.55);
+}
+
+float4 PSMain(VertData v_in) : TARGET
+{
+    float4 tex = image.Sample(textureSampler, v_in.uv);
+    float3 col = tex.rgb;
+
+    col = applySkinSmooth(v_in.uv, col);
+    col = applySoftGlow(v_in.uv, col);
+
+    col.r += temperature * 0.12;
+    col.b -= temperature * 0.12;
+    col.g += tint * 0.08;
+    col.r -= tint * 0.04;
+    col.b -= tint * 0.04;
+    col = saturate(col);
+
+    col = (col - 0.5) * contrast + 0.5 + brightness;
+    col = saturate(col);
+
+    float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
+    col = lerp(float3(luma, luma, luma), col, saturation);
+    col = saturate(col);
+
+    if (split_tone_amount > 0.001) {
+        float shadowMask = pow(1.0 - luma, 1.5);
+        float highMask   = pow(luma, 1.5);
+        float3 toned = col;
+        toned = lerp(toned, toned * shadow_tint * 1.45, shadowMask * split_tone_amount);
+        toned = lerp(toned, 1.0 - (1.0 - toned) * (1.0 - highlight_tint * 0.45), highMask * split_tone_amount);
+        col = saturate(toned);
+    }
+
+    if (vignette_amount > 0.001) {
+        float2 centered = v_in.uv - 0.5;
+        float dist = dot(centered, centered) * 2.2;
+        float vig = saturate(1.0 - dist * vignette_amount * 0.85);
+        col *= lerp(1.0, vig, vignette_amount);
+    }
+
+    if (grain_amount > 0.001) {
+        float noise = hash12(v_in.uv * 1024.0 + float2(time_sec * 37.0, time_sec * 19.0)) - 0.5;
+        col = saturate(col + noise * grain_amount * 0.14);
+    }
+
+    return float4(col, tex.a);
+}
+
+technique Draw
+{
+    pass
+    {
+        vertex_shader = VSDefault(v_in);
+        pixel_shader  = PSMain(v_in);
+    }
+}
