@@ -35,12 +35,14 @@ if(ENABLE_QT)
 endif()
 
 # v0.3.0: ONNX Runtime + DirectML para IA local
-find_package(ONNX REQUIRED)
-target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE ONNX::onnxruntime)
+# TODO: Instalar via vcpkg: vcpkg install onnxruntime[directml]:x64-windows
+# find_package(ONNX REQUIRED)
+# target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE ONNX::onnxruntime)
 
 # v0.3.0: OpenCV para pré/pós-processamento de imagem
-find_package(OpenCV REQUIRED COMPONENTS core imgproc)
-target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE opencv_core opencv_imgproc)
+# TODO: Instalar via vcpkg: vcpkg install opencv:x64-windows
+# find_package(OpenCV REQUIRED COMPONENTS core imgproc)
+# target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE opencv_core opencv_imgproc)
 
 target_sources(
   ${CMAKE_PROJECT_NAME}
@@ -53,14 +55,15 @@ target_sources(
     src/presets/cam-presets.cpp
     src/ai/cam-ai-client.hpp
     src/ai/cam-ai-client.cpp
-    src/ai/onnx-manager.hpp
-    src/ai/onnx-manager.cpp
-    src/ai/model-downloader.hpp
-    src/ai/model-downloader.cpp
-    src/ai/inference-cache.hpp
-    src/ai/inference-cache.cpp
-    src/ai/ai-initializer.hpp
-    src/ai/ai-initializer.cpp
+    # v0.3.0: TODO - Adicionar após instalar ONNX Runtime + OpenCV via vcpkg
+    # src/ai/onnx-manager.hpp
+    # src/ai/onnx-manager.cpp
+    # src/ai/model-downloader.hpp
+    # src/ai/model-downloader.cpp
+    # src/ai/inference-cache.hpp
+    # src/ai/inference-cache.cpp
+    # src/ai/ai-initializer.hpp
+    # src/ai/ai-initializer.cpp
     src/filters/cam-filter.hpp
     src/filters/cam-filter.cpp
     src/ui/cam-studio-dialog.hpp
