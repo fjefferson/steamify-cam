@@ -10,6 +10,7 @@ namespace SteamifyCam {
 struct CubeLutEntry {
     QString name;
     QString filePath;
+    bool isBuiltIn = false;
 };
 
 struct CubeLutData {

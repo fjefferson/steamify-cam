@@ -569,7 +569,10 @@ void CamStudioDialog::reloadLutCombo(const QString &selectPath) {
     const auto luts = listAvailableCubeLuts();
     int selectIdx = 0;
     for (const auto &lut : luts) {
-        lutCombo->addItem(lut.name, lut.filePath);
+        QString label = lut.isBuiltIn
+            ? QString("[Padrão] %1").arg(lut.name)
+            : QString("[Importada] %1").arg(lut.name);
+        lutCombo->addItem(label, lut.filePath);
         if (!selectPath.isEmpty() && QString::compare(lut.filePath, selectPath, Qt::CaseInsensitive) == 0) {
             selectIdx = lutCombo->count() - 1;
         }

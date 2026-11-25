@@ -1,5 +1,6 @@
 #include "cube-lut.hpp"
 #include "../presets/cam-presets.hpp"
+#include <obs-module.h>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -144,14 +145,28 @@ bool parseCubeLutFile(const QString &filePath, CubeLutData &outData, QString *er
 
 QList<CubeLutEntry> listAvailableCubeLuts() {
     QList<CubeLutEntry> result;
-    QDir dir(steamifyCamLutsDir());
-    const QFileInfoList files = dir.entryInfoList(QStringList() << "*.cube" << "*.CUBE", QDir::Files, QDir::Name);
-    for (const QFileInfo &fi : files) {
-        CubeLutEntry entry;
-        entry.name = fi.completeBaseName();
-        entry.filePath = fi.absoluteFilePath();
-        result.append(entry);
+
+    auto appendFromDir = [&result](const QString &dirPath, bool builtIn) {
+        if (dirPath.isEmpty()) return;
+        QDir dir(dirPath);
+        if (!dir.exists()) return;
+        const QFileInfoList files = dir.entryInfoList(QStringList() << "*.cube" << "*.CUBE", QDir::Files, QDir::Name);
+        for (const QFileInfo &fi : files) {
+            CubeLutEntry entry;
+            entry.name = fi.completeBaseName().replace('_', ' ');
+            entry.filePath = fi.absoluteFilePath();
+            entry.isBuiltIn = builtIn;
+            result.append(entry);
+        }
+    };
+
+    char *moduleLutsPath = obs_module_file("luts");
+    if (moduleLutsPath) {
+        appendFromDir(QString::fromUtf8(moduleLutsPath), true);
+        bfree(moduleLutsPath);
     }
+
+    appendFromDir(steamifyCamLutsDir(), false);
     return result;
 }
 

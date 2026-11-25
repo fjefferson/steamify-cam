@@ -1,9 +1,14 @@
 #include "cam-filter.hpp"
 #include "cube-lut.hpp"
 #include <obs-module.h>
+#include <obs-frontend-api.h>
 #include <util/platform.h>
 #include <graphics/vec2.h>
 #include <graphics/vec3.h>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QMessageBox>
+#include <QWidget>
 #include <mutex>
 #include <vector>
 #include <algorithm>
@@ -109,6 +114,62 @@ bool onOpenStudioButtonClicked(obs_properties_t *, obs_property_t *, void *data)
     auto *filter = static_cast<CamStyleFilter *>(data);
     openStudioForFilter(filter ? filter->context : nullptr);
     return false;
+}
+
+static void populateLutPropertyList(obs_property_t *lutProp, const QString &currentPath) {
+    if (!lutProp) return;
+    obs_property_list_clear(lutProp);
+    obs_property_list_add_string(lutProp, obs_module_text("Prop.LutNone"), "");
+
+    bool foundCurrent = currentPath.isEmpty();
+    const auto luts = listAvailableCubeLuts();
+    for (const auto &lut : luts) {
+        QString label = lut.isBuiltIn
+            ? QString("[Padrão] %1").arg(lut.name)
+            : QString("[Importada] %1").arg(lut.name);
+        obs_property_list_add_string(lutProp, label.toUtf8().constData(), lut.filePath.toUtf8().constData());
+        if (!currentPath.isEmpty() && QString::compare(lut.filePath, currentPath, Qt::CaseInsensitive) == 0) {
+            foundCurrent = true;
+        }
+    }
+
+    if (!foundCurrent && !currentPath.isEmpty()) {
+        QFileInfo fi(currentPath);
+        QString label = QString("[Externa] %1").arg(fi.completeBaseName());
+        obs_property_list_add_string(lutProp, label.toUtf8().constData(), currentPath.toUtf8().constData());
+    }
+}
+
+bool onImportLutButtonClicked(obs_properties_t *props, obs_property_t *, void *data) {
+    auto *filter = static_cast<CamStyleFilter *>(data);
+    if (!filter || !filter->context) return false;
+
+    QWidget *parent = static_cast<QWidget *>(obs_frontend_get_main_window());
+    QString path = QFileDialog::getOpenFileName(
+        parent,
+        "Importar LUT 3D (.cube)",
+        QString(),
+        "LUT 3D (*.cube)"
+    );
+    if (path.isEmpty()) return false;
+
+    QString destPath;
+    QString err;
+    if (!importCubeLutFile(path, destPath, err)) {
+        QMessageBox::warning(parent, "Erro ao importar LUT", err);
+        return false;
+    }
+
+    obs_data_t *settings = obs_source_get_settings(filter->context);
+    if (settings) {
+        obs_data_set_string(settings, "lut_path", destPath.toUtf8().constData());
+        obs_source_update(filter->context, settings);
+        obs_data_release(settings);
+    }
+
+    obs_property_t *lutProp = obs_properties_get(props, "lut_path");
+    populateLutPropertyList(lutProp, destPath);
+    return true;
 }
 
 const char *camStyleGetName(void *) {
@@ -328,7 +389,21 @@ obs_properties_t *camStyleProperties(void *data) {
     obs_properties_add_float_slider(props, "vignette_amount", obs_module_text("Prop.Vignette"), 0.0, 1.0, 0.01);
     obs_properties_add_float_slider(props, "grain_amount", obs_module_text("Prop.Grain"), 0.0, 1.0, 0.01);
     obs_properties_add_float_slider(props, "split_tone_amount", obs_module_text("Prop.SplitTone"), 0.0, 1.0, 0.01);
-    obs_properties_add_path(props, "lut_path", obs_module_text("Prop.LutPath"), OBS_PATH_FILE, "LUT 3D (*.cube)", nullptr);
+
+    QString curLutPath;
+    if (filter && filter->context) {
+        obs_data_t *s = obs_source_get_settings(filter->context);
+        if (s) {
+            curLutPath = QString::fromUtf8(obs_data_get_string(s, "lut_path")).trimmed();
+            obs_data_release(s);
+        }
+    }
+    obs_property_t *lutProp = obs_properties_add_list(
+        props, "lut_path", obs_module_text("Prop.LutPath"),
+        OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING
+    );
+    populateLutPropertyList(lutProp, curLutPath);
+    obs_properties_add_button(props, "import_lut_btn", obs_module_text("Prop.ImportLut"), onImportLutButtonClicked);
     obs_properties_add_float_slider(props, "lut_intensity", obs_module_text("Prop.LutIntensity"), 0.0, 1.0, 0.01);
 
     return props;
