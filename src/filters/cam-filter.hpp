@@ -24,6 +24,8 @@ void setOpenStudioCallback(std::function<void(obs_source_t *targetFilter)> cb);
 void openStudioForFilter(obs_source_t *targetFilter = nullptr);
 
 QList<CamFilterInstanceInfo> getActiveCamFilters();
+QStringList getVideoSourceNames();
+obs_source_t *addCamFilterToSource(const QString &sourceName, const QString &filterName);
 bool applyStyleToCamFilter(obs_source_t *filterSource, const CamStyleParams &params);
 CamStyleParams readStyleFromCamFilter(obs_source_t *filterSource);
 

@@ -434,6 +434,39 @@ QList<CamFilterInstanceInfo> getActiveCamFilters() {
     return list;
 }
 
+QStringList getVideoSourceNames() {
+    QStringList names;
+    obs_enum_sources([](void *param, obs_source_t *src) -> bool {
+        auto *out = static_cast<QStringList *>(param);
+        if (src && obs_source_get_type(src) == OBS_SOURCE_TYPE_INPUT) {
+            uint32_t flags = obs_source_get_output_flags(src);
+            if ((flags & OBS_SOURCE_VIDEO) != 0) {
+                const char *n = obs_source_get_name(src);
+                if (n && *n) {
+                    out->append(QString::fromUtf8(n));
+                }
+            }
+        }
+        return true;
+    }, &names);
+    return names;
+}
+
+obs_source_t *addCamFilterToSource(const QString &sourceName, const QString &filterName) {
+    if (sourceName.trimmed().isEmpty()) return nullptr;
+    obs_source_t *src = obs_get_source_by_name(sourceName.toUtf8().constData());
+    if (!src) return nullptr;
+
+    QString fName = filterName.trimmed().isEmpty() ? QString("Steamify Cam — Visual & Cor") : filterName.trimmed();
+    obs_source_t *flt = obs_source_create("steamify_cam_style_filter", fName.toUtf8().constData(), nullptr, nullptr);
+    if (flt) {
+        obs_source_filter_add(src, flt);
+        obs_source_release(flt);
+    }
+    obs_source_release(src);
+    return flt;
+}
+
 bool applyStyleToCamFilter(obs_source_t *filterSource, const CamStyleParams &params) {
     if (!filterSource) return false;
     {

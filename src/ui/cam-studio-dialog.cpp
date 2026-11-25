@@ -163,7 +163,7 @@ CamStudioDialog::CamStudioDialog(obs_source_t *initialTarget, QWidget *parent)
     connect(&CamAiClient::instance(), &CamAiClient::filterGenerated, this,
         [this](const CamStyleParams &preset, int pTok, int cTok) {
             generateAiBtn->setEnabled(true);
-            generateAiBtn->setText(tr("Gerar & Aplicar com IA"));
+            generateAiBtn->setText(tr("Gerar && Aplicar com IA"));
 
             CamPresetManager::instance().addOrUpdateCustomPreset(preset);
             reloadPresetsList(preset.id);
@@ -183,7 +183,7 @@ CamStudioDialog::CamStudioDialog(obs_source_t *initialTarget, QWidget *parent)
     connect(&CamAiClient::instance(), &CamAiClient::errorOccurred, this,
         [this](const QString &err) {
             generateAiBtn->setEnabled(true);
-            generateAiBtn->setText(tr("Gerar & Aplicar com IA"));
+            generateAiBtn->setText(tr("Gerar && Aplicar com IA"));
             aiStatusLabel->setText(err);
             aiStatusLabel->setStyleSheet("color: #f87171; font-size: 11px;");
         });
@@ -205,7 +205,7 @@ void CamStudioDialog::setupUi() {
     setStyleSheet(
         "QDialog { background-color: #17191e; color: #dcdfe4; }"
         "QLabel { color: #dcdfe4; }"
-        "QGroupBox { background-color: #1e222b; border: 1px solid #2d3340; border-radius: 8px; margin-top: 10px; padding-top: 12px; font-weight: bold; color: #e5e9f0; }"
+        "QGroupBox { background-color: #1e222b; border: 1px solid #2d3340; border-radius: 8px; margin-top: 12px; padding-top: 16px; font-weight: bold; color: #e5e9f0; }"
         "QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 6px; }"
         "QLineEdit, QComboBox { background-color: #161920; color: #ffffff; border: 1px solid #333a4c; border-radius: 5px; padding: 6px; }"
         "QLineEdit:focus, QComboBox:focus { border-color: #9146FF; }"
@@ -234,8 +234,18 @@ void CamStudioDialog::setupUi() {
     topRow->addWidget(targetLbl);
 
     targetCombo = new QComboBox(topCard);
-    targetCombo->setMinimumWidth(260);
+    targetCombo->setMinimumWidth(220);
     topRow->addWidget(targetCombo, 1);
+
+    auto *addFilterBtn = new QPushButton(tr("+ Adicionar na Fonte"), topCard);
+    addFilterBtn->setCursor(Qt::PointingHandCursor);
+    addFilterBtn->setToolTip(tr("Adiciona automaticamente o filtro 'Steamify Cam — Visual & Cor' à sua Webcam ou fonte de vídeo"));
+    addFilterBtn->setStyleSheet(
+        "QPushButton { background-color: #163b2f; color: #34d399; border: 1px solid #10b981; border-radius: 5px; padding: 5px 10px; font-size: 11px; font-weight: bold; }"
+        "QPushButton:hover { background-color: #10b981; color: #ffffff; }"
+    );
+    connect(addFilterBtn, &QPushButton::clicked, this, &CamStudioDialog::onAddFilterToSourceClicked);
+    topRow->addWidget(addFilterBtn);
 
     auto *refreshTargetsBtn = new QPushButton(tr("Atualizar"), topCard);
     refreshTargetsBtn->setCursor(Qt::PointingHandCursor);
@@ -264,7 +274,7 @@ void CamStudioDialog::setupUi() {
     promptEdit->setPlaceholderText(tr("Ex: clima de filme de terror anos 80 azulado com contraste forte e leve grão..."));
     connect(promptEdit, &QLineEdit::returnPressed, this, &CamStudioDialog::onGenerateAiClicked);
 
-    generateAiBtn = new QPushButton(tr("Gerar & Aplicar com IA"), aiGroup);
+    generateAiBtn = new QPushButton(tr("Gerar && Aplicar com IA"), aiGroup);
     generateAiBtn->setCursor(Qt::PointingHandCursor);
     generateAiBtn->setStyleSheet(
         "QPushButton { background-color: #9146FF; color: #ffffff; border: none; border-radius: 5px; padding: 7px 14px; font-weight: bold; }"
@@ -327,7 +337,7 @@ void CamStudioDialog::setupUi() {
     auto *splitter = new QSplitter(Qt::Horizontal, this);
 
     // Esquerda: Presets
-    auto *leftPanel = new QGroupBox(tr("Presets (Nativos & IA)"), splitter);
+    auto *leftPanel = new QGroupBox(tr("Presets (Nativos && IA)"), splitter);
     auto *leftLayout = new QVBoxLayout(leftPanel);
     leftLayout->setSpacing(8);
 
@@ -464,6 +474,35 @@ void CamStudioDialog::refreshTargetFilters() {
 
     targetCombo->blockSignals(false);
     onTargetFilterChanged(targetCombo->currentIndex());
+}
+
+void CamStudioDialog::onAddFilterToSourceClicked() {
+    QStringList sources = getVideoSourceNames();
+    if (sources.isEmpty()) {
+        QMessageBox::information(this, tr("Nenhuma fonte de vídeo"),
+            tr("Nenhuma Webcam ou fonte de vídeo foi encontrada no OBS ainda. Adicione sua Webcam primeiro em Fontes."));
+        return;
+    }
+
+    bool ok = false;
+    QString chosen = QInputDialog::getItem(
+        this,
+        tr("Adicionar Filtro Steamify Cam"),
+        tr("Escolha a Webcam / Fonte para aplicar o filtro:"),
+        sources,
+        0,
+        false,
+        &ok
+    );
+    if (!ok || chosen.isEmpty()) return;
+
+    obs_source_t *newFlt = addCamFilterToSource(chosen, tr("Steamify Cam — Visual & Cor"));
+    if (newFlt) {
+        preferredTarget = newFlt;
+        refreshTargetFilters();
+        // Aplica o preset atualmente selecionado nos sliders se houver
+        applyStyleToCamFilter(newFlt, collectParamsFromSliders());
+    }
 }
 
 obs_source_t *CamStudioDialog::currentTargetFilter() const {

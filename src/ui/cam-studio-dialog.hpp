@@ -24,6 +24,7 @@ public:
 
 private slots:
     void refreshTargetFilters();
+    void onAddFilterToSourceClicked();
     void updatePerfBadge();
     void onTargetFilterChanged(int index);
     void onPresetItemSelected(int row);
