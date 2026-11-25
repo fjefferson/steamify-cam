@@ -124,9 +124,15 @@ static void populateLutPropertyList(obs_property_t *lutProp, const QString &curr
     bool foundCurrent = currentPath.isEmpty();
     const auto luts = listAvailableCubeLuts();
     for (const auto &lut : luts) {
-        QString label = lut.isBuiltIn
-            ? QString("[Padrão] %1").arg(lut.name)
-            : QString("[Importada] %1").arg(lut.name);
+        QString label;
+        if (!lut.isBuiltIn) {
+            label = QString("[Importada] %1").arg(lut.name);
+        } else if (lut.name.contains(" / ")) {
+            int sep = lut.name.indexOf(" / ");
+            label = QString("[%1] %2").arg(lut.name.left(sep), lut.name.mid(sep + 3));
+        } else {
+            label = QString("[Padrão] %1").arg(lut.name);
+        }
         obs_property_list_add_string(lutProp, label.toUtf8().constData(), lut.filePath.toUtf8().constData());
         if (!currentPath.isEmpty() && QString::compare(lut.filePath, currentPath, Qt::CaseInsensitive) == 0) {
             foundCurrent = true;
