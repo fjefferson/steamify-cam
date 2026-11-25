@@ -1,5 +1,6 @@
 #include "cam-studio-dialog.hpp"
 #include "../ai/cam-ai-client.hpp"
+#include "../filters/cube-lut.hpp"
 #include <obs-frontend-api.h>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -286,6 +287,33 @@ void CamStudioDialog::setupUi() {
     addSlider(tr("Grão de Filme:"), grainSlider, grainVal);
     addSlider(tr("Split-Toning:"), splitSlider, splitVal);
 
+    auto *lutLbl = new QLabel(tr("LUT (.cube):"), slidersWidget);
+    lutLbl->setStyleSheet("font-size: 11px; color: #dcdfe4;");
+    auto *lutRowWidget = new QWidget(slidersWidget);
+    auto *lutRow = new QHBoxLayout(lutRowWidget);
+    lutRow->setContentsMargins(0, 0, 0, 0);
+    lutRow->setSpacing(6);
+
+    lutCombo = new QComboBox(lutRowWidget);
+    connect(lutCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &CamStudioDialog::onLutComboChanged);
+
+    importLutBtn = new QPushButton(tr("Importar .cube"), lutRowWidget);
+    importLutBtn->setCursor(Qt::PointingHandCursor);
+    importLutBtn->setStyleSheet(
+        "QPushButton { background-color: #21252b; color: #dfd3f7; border: 1px solid #3d4251; border-radius: 5px; padding: 5px 10px; font-size: 11px; font-weight: bold; }"
+        "QPushButton:hover { border-color: #9146FF; color: #ffffff; }"
+    );
+    connect(importLutBtn, &QPushButton::clicked, this, &CamStudioDialog::onImportLutClicked);
+
+    lutRow->addWidget(lutCombo, 1);
+    lutRow->addWidget(importLutBtn);
+    grid->addWidget(lutLbl, rowIdx, 0);
+    grid->addWidget(lutRowWidget, rowIdx, 1, 1, 2);
+    rowIdx++;
+
+    addSlider(tr("Intensidade LUT:"), lutIntensitySlider, lutIntensityVal);
+    reloadLutCombo();
+
     scroll->setWidget(slidersWidget);
     rightLayout->addWidget(scroll, 1);
 
@@ -487,6 +515,8 @@ void CamStudioDialog::loadParamsIntoSliders(const CamStyleParams &p) {
     setSliderRowValue(vigSlider, vigVal, p.vignette, 0.0, 1.0);
     setSliderRowValue(grainSlider, grainVal, p.grain, 0.0, 1.0);
     setSliderRowValue(splitSlider, splitVal, p.splitTone, 0.0, 1.0);
+    setSliderRowValue(lutIntensitySlider, lutIntensityVal, p.lutIntensity, 0.0, 1.0);
+    reloadLutCombo(p.lutPath);
     updatingSliders = false;
 }
 
@@ -502,6 +532,8 @@ CamStyleParams CamStudioDialog::collectParamsFromSliders() const {
     p.vignette = readSliderValue(vigSlider, 0.0, 1.0);
     p.grain = readSliderValue(grainSlider, 0.0, 1.0);
     p.splitTone = readSliderValue(splitSlider, 0.0, 1.0);
+    p.lutPath = lutCombo ? lutCombo->currentData().toString() : QString();
+    p.lutIntensity = readSliderValue(lutIntensitySlider, 0.0, 1.0);
     p.clamp();
     return p;
 }
@@ -520,11 +552,61 @@ void CamStudioDialog::onSliderChanged() {
     vigVal->setText(QString::number(currentParams.vignette, 'f', 2));
     grainVal->setText(QString::number(currentParams.grain, 'f', 2));
     splitVal->setText(QString::number(currentParams.splitTone, 'f', 2));
+    lutIntensityVal->setText(QString::number(currentParams.lutIntensity, 'f', 2));
 
     obs_source_t *target = currentTargetFilter();
     if (target) {
         applyStyleToCamFilter(target, currentParams);
     }
+}
+
+void CamStudioDialog::reloadLutCombo(const QString &selectPath) {
+    if (!lutCombo) return;
+    lutCombo->blockSignals(true);
+    lutCombo->clear();
+    lutCombo->addItem(tr("Nenhuma (Sem LUT)"), QString());
+
+    const auto luts = listAvailableCubeLuts();
+    int selectIdx = 0;
+    for (const auto &lut : luts) {
+        lutCombo->addItem(lut.name, lut.filePath);
+        if (!selectPath.isEmpty() && QString::compare(lut.filePath, selectPath, Qt::CaseInsensitive) == 0) {
+            selectIdx = lutCombo->count() - 1;
+        }
+    }
+
+    if (!selectPath.isEmpty() && selectIdx == 0) {
+        QFileInfo fi(selectPath);
+        lutCombo->addItem(fi.completeBaseName() + tr(" (externa)"), selectPath);
+        selectIdx = lutCombo->count() - 1;
+    }
+
+    lutCombo->setCurrentIndex(selectIdx);
+    lutCombo->blockSignals(false);
+}
+
+void CamStudioDialog::onLutComboChanged(int) {
+    if (updatingSliders) return;
+    currentParams = collectParamsFromSliders();
+    obs_source_t *target = currentTargetFilter();
+    if (target) {
+        applyStyleToCamFilter(target, currentParams);
+    }
+}
+
+void CamStudioDialog::onImportLutClicked() {
+    QString path = QFileDialog::getOpenFileName(this, tr("Importar LUT 3D (.cube)"), QString(), tr("LUT 3D (*.cube)"));
+    if (path.isEmpty()) return;
+
+    QString destPath;
+    QString err;
+    if (!importCubeLutFile(path, destPath, err)) {
+        QMessageBox::warning(this, tr("Erro ao importar LUT"), err);
+        return;
+    }
+
+    reloadLutCombo(destPath);
+    onLutComboChanged(lutCombo->currentIndex());
 }
 
 void CamStudioDialog::updateAiState() {

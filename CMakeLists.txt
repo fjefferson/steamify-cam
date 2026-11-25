@@ -66,6 +66,8 @@ target_sources(
     # src/ai/ai-initializer.cpp
     src/filters/cam-filter.hpp
     src/filters/cam-filter.cpp
+    src/filters/cube-lut.hpp
+    src/filters/cube-lut.cpp
     src/ui/cam-studio-dialog.hpp
     src/ui/cam-studio-dialog.cpp
 )

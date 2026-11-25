@@ -36,10 +36,13 @@ private slots:
     void onDeletePresetClicked();
     void onApplyToFilterClicked();
     void onSliderChanged();
+    void onLutComboChanged(int index);
+    void onImportLutClicked();
 
 private:
     void setupUi();
     void updateAiState();
+    void reloadLutCombo(const QString &selectPath = QString());
     void reloadPresetsList(const QString &selectId = QString());
     void loadParamsIntoSliders(const CamStyleParams &p);
     CamStyleParams collectParamsFromSliders() const;
@@ -83,6 +86,11 @@ private:
     QSlider *vigSlider = nullptr; QLabel *vigVal = nullptr;
     QSlider *grainSlider = nullptr; QLabel *grainVal = nullptr;
     QSlider *splitSlider = nullptr; QLabel *splitVal = nullptr;
+
+    QComboBox *lutCombo = nullptr;
+    QPushButton *importLutBtn = nullptr;
+    QSlider *lutIntensitySlider = nullptr;
+    QLabel *lutIntensityVal = nullptr;
 };
 
 } // namespace SteamifyCam

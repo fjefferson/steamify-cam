@@ -15,6 +15,9 @@ uniform float time_sec;
 uniform float3 shadow_tint;
 uniform float3 highlight_tint;
 uniform float split_tone_amount;
+uniform texture2d lut_texture;
+uniform float lut_size;
+uniform float lut_intensity;
 
 sampler_state textureSampler {
     Filter   = Linear;
@@ -93,6 +96,30 @@ float3 applySoftGlow(float2 uv, float3 col)
     return lerp(col, glowCol, glow_amount * 0.55);
 }
 
+float3 applyCubeLut(float3 col)
+{
+    if (lut_size < 2.0 || lut_intensity <= 0.001) {
+        return col;
+    }
+
+    float3 scaled = saturate(col) * (lut_size - 1.0);
+    float b0 = floor(scaled.b);
+    float b1 = min(b0 + 1.0, lut_size - 1.0);
+    float fb = scaled.b - b0;
+
+    float invW = 1.0 / (lut_size * lut_size);
+    float invH = 1.0 / lut_size;
+
+    float u0 = (b0 * lut_size + scaled.r + 0.5) * invW;
+    float u1 = (b1 * lut_size + scaled.r + 0.5) * invW;
+    float v  = (scaled.g + 0.5) * invH;
+
+    float3 s0 = lut_texture.Sample(textureSampler, float2(u0, v)).rgb;
+    float3 s1 = lut_texture.Sample(textureSampler, float2(u1, v)).rgb;
+    float3 lutCol = lerp(s0, s1, fb);
+    return lerp(col, lutCol, lut_intensity);
+}
+
 float4 PSMain(VertData v_in) : TARGET
 {
     float4 tex = image.Sample(textureSampler, v_in.uv);
@@ -123,6 +150,8 @@ float4 PSMain(VertData v_in) : TARGET
         toned = lerp(toned, 1.0 - (1.0 - toned) * (1.0 - highlight_tint * 0.45), highMask * split_tone_amount);
         col = saturate(toned);
     }
+
+    col = applyCubeLut(col);
 
     if (vignette_amount > 0.001) {
         float2 centered = v_in.uv - 0.5;

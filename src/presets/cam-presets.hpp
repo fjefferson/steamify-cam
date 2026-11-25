@@ -31,6 +31,8 @@ struct CamStyleParams {
     double highlightG = 0.5;       //  0.0 .. 1.0
     double highlightB = 0.5;       //  0.0 .. 1.0
     double splitTone = 0.0;        //  0.0 .. 1.0
+    QString lutPath;               //  Caminho do arquivo .cube (opcional)
+    double lutIntensity = 0.75;    //  0.0 .. 1.0
 
     void clamp();
     QJsonObject toJson() const;

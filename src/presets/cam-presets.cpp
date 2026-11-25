@@ -46,6 +46,7 @@ void CamStyleParams::clamp() {
     highlightG = clampVal(highlightG, 0.0, 1.0);
     highlightB = clampVal(highlightB, 0.0, 1.0);
     splitTone = clampVal(splitTone, 0.0, 1.0);
+    lutIntensity = clampVal(lutIntensity, 0.0, 1.0);
 }
 
 QJsonObject CamStyleParams::toJson() const {
@@ -71,6 +72,8 @@ QJsonObject CamStyleParams::toJson() const {
     obj["highlight_g"] = highlightG;
     obj["highlight_b"] = highlightB;
     obj["split_tone_amount"] = splitTone;
+    if (!lutPath.isEmpty()) obj["lut_path"] = lutPath;
+    obj["lut_intensity"] = lutIntensity;
     return obj;
 }
 
@@ -97,6 +100,8 @@ CamStyleParams CamStyleParams::fromJson(const QJsonObject &obj) {
     p.highlightG = obj["highlight_g"].toDouble(0.5);
     p.highlightB = obj["highlight_b"].toDouble(0.5);
     p.splitTone = obj["split_tone_amount"].toDouble(0.0);
+    p.lutPath = obj["lut_path"].toString();
+    p.lutIntensity = obj["lut_intensity"].toDouble(0.75);
     p.clamp();
     return p;
 }

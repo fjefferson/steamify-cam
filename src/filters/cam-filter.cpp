@@ -1,4 +1,5 @@
 #include "cam-filter.hpp"
+#include "cube-lut.hpp"
 #include <obs-module.h>
 #include <util/platform.h>
 #include <graphics/vec2.h>
@@ -33,6 +34,14 @@ struct CamStyleFilter {
     gs_eparam_t *paramShadowTint = nullptr;
     gs_eparam_t *paramHighlightTint = nullptr;
     gs_eparam_t *paramSplitTone = nullptr;
+    gs_eparam_t *paramLutTexture = nullptr;
+    gs_eparam_t *paramLutSize = nullptr;
+    gs_eparam_t *paramLutIntensity = nullptr;
+
+    gs_texture_t *lutTexture = nullptr;
+    float lutSize = 0.0f;
+    float lutIntensity = 0.75f;
+    QString loadedLutPath;
 
     // Hardware GPU timer ring (non-blocking across frames)
     gs_timer_t *gpuTimers[kTimerRingSize] = {};
@@ -81,6 +90,8 @@ void applyPresetToObsData(obs_data_t *settings, const CamStyleParams &p) {
     obs_data_set_double(settings, "highlight_g", p.highlightG);
     obs_data_set_double(settings, "highlight_b", p.highlightB);
     obs_data_set_double(settings, "split_tone_amount", p.splitTone);
+    obs_data_set_string(settings, "lut_path", p.lutPath.toUtf8().constData());
+    obs_data_set_double(settings, "lut_intensity", p.lutIntensity);
 }
 
 bool onPresetModified(obs_properties_t *, obs_property_t *, obs_data_t *settings) {
@@ -106,24 +117,61 @@ const char *camStyleGetName(void *) {
 
 void camStyleUpdate(void *data, obs_data_t *settings) {
     auto *filter = static_cast<CamStyleFilter *>(data);
-    std::lock_guard<std::mutex> lock(g_filtersMutex);
-    filter->presetId = QString::fromUtf8(obs_data_get_string(settings, "preset"));
-    filter->brightness = static_cast<float>(obs_data_get_double(settings, "brightness"));
-    filter->contrast = static_cast<float>(obs_data_get_double(settings, "contrast"));
-    filter->saturation = static_cast<float>(obs_data_get_double(settings, "saturation"));
-    filter->temperature = static_cast<float>(obs_data_get_double(settings, "temperature"));
-    filter->tint = static_cast<float>(obs_data_get_double(settings, "tint"));
-    filter->skinSmooth = static_cast<float>(obs_data_get_double(settings, "skin_smooth"));
-    filter->glow = static_cast<float>(obs_data_get_double(settings, "glow_amount"));
-    filter->vignette = static_cast<float>(obs_data_get_double(settings, "vignette_amount"));
-    filter->grain = static_cast<float>(obs_data_get_double(settings, "grain_amount"));
-    filter->shadowTint.x = static_cast<float>(obs_data_get_double(settings, "shadow_r"));
-    filter->shadowTint.y = static_cast<float>(obs_data_get_double(settings, "shadow_g"));
-    filter->shadowTint.z = static_cast<float>(obs_data_get_double(settings, "shadow_b"));
-    filter->highlightTint.x = static_cast<float>(obs_data_get_double(settings, "highlight_r"));
-    filter->highlightTint.y = static_cast<float>(obs_data_get_double(settings, "highlight_g"));
-    filter->highlightTint.z = static_cast<float>(obs_data_get_double(settings, "highlight_b"));
-    filter->splitTone = static_cast<float>(obs_data_get_double(settings, "split_tone_amount"));
+    QString newLutPath = QString::fromUtf8(obs_data_get_string(settings, "lut_path")).trimmed();
+    bool lutChanged = false;
+    {
+        std::lock_guard<std::mutex> lock(g_filtersMutex);
+        filter->presetId = QString::fromUtf8(obs_data_get_string(settings, "preset"));
+        filter->brightness = static_cast<float>(obs_data_get_double(settings, "brightness"));
+        filter->contrast = static_cast<float>(obs_data_get_double(settings, "contrast"));
+        filter->saturation = static_cast<float>(obs_data_get_double(settings, "saturation"));
+        filter->temperature = static_cast<float>(obs_data_get_double(settings, "temperature"));
+        filter->tint = static_cast<float>(obs_data_get_double(settings, "tint"));
+        filter->skinSmooth = static_cast<float>(obs_data_get_double(settings, "skin_smooth"));
+        filter->glow = static_cast<float>(obs_data_get_double(settings, "glow_amount"));
+        filter->vignette = static_cast<float>(obs_data_get_double(settings, "vignette_amount"));
+        filter->grain = static_cast<float>(obs_data_get_double(settings, "grain_amount"));
+        filter->shadowTint.x = static_cast<float>(obs_data_get_double(settings, "shadow_r"));
+        filter->shadowTint.y = static_cast<float>(obs_data_get_double(settings, "shadow_g"));
+        filter->shadowTint.z = static_cast<float>(obs_data_get_double(settings, "shadow_b"));
+        filter->highlightTint.x = static_cast<float>(obs_data_get_double(settings, "highlight_r"));
+        filter->highlightTint.y = static_cast<float>(obs_data_get_double(settings, "highlight_g"));
+        filter->highlightTint.z = static_cast<float>(obs_data_get_double(settings, "highlight_b"));
+        filter->splitTone = static_cast<float>(obs_data_get_double(settings, "split_tone_amount"));
+        filter->lutIntensity = static_cast<float>(obs_data_get_double(settings, "lut_intensity"));
+        if (newLutPath != filter->loadedLutPath) {
+            filter->loadedLutPath = newLutPath;
+            lutChanged = true;
+        }
+    }
+
+    if (lutChanged) {
+        CubeLutData lutData;
+        QString err;
+        bool hasValidLut = !newLutPath.isEmpty() && parseCubeLutFile(newLutPath, lutData, &err);
+        if (!newLutPath.isEmpty() && !hasValidLut) {
+            blog(LOG_WARNING, "[steamify-cam] Falha ao carregar LUT '%s': %s",
+                 newLutPath.toUtf8().constData(), err.toUtf8().constData());
+        }
+
+        obs_enter_graphics();
+        if (filter->lutTexture) {
+            gs_texture_destroy(filter->lutTexture);
+            filter->lutTexture = nullptr;
+        }
+        if (hasValidLut && lutData.isValid()) {
+            const uint8_t *planes[1] = {lutData.rgbaPixels.data()};
+            filter->lutTexture = gs_texture_create(
+                static_cast<uint32_t>(lutData.size * lutData.size),
+                static_cast<uint32_t>(lutData.size),
+                GS_RGBA, 1, planes, 0
+            );
+            filter->lutSize = static_cast<float>(lutData.size);
+        } else {
+            filter->lutSize = 0.0f;
+        }
+        obs_leave_graphics();
+    }
 }
 
 void *camStyleCreate(obs_data_t *settings, obs_source_t *source) {
@@ -158,6 +206,9 @@ void *camStyleCreate(obs_data_t *settings, obs_source_t *source) {
         filter->paramShadowTint = gs_effect_get_param_by_name(filter->effect, "shadow_tint");
         filter->paramHighlightTint = gs_effect_get_param_by_name(filter->effect, "highlight_tint");
         filter->paramSplitTone = gs_effect_get_param_by_name(filter->effect, "split_tone_amount");
+        filter->paramLutTexture = gs_effect_get_param_by_name(filter->effect, "lut_texture");
+        filter->paramLutSize = gs_effect_get_param_by_name(filter->effect, "lut_size");
+        filter->paramLutIntensity = gs_effect_get_param_by_name(filter->effect, "lut_intensity");
     } else {
         blog(LOG_ERROR, "[steamify-cam] Falha ao carregar effects/steamify_cam.effect");
     }
@@ -181,6 +232,10 @@ void camStyleDestroy(void *data) {
     }
 
     obs_enter_graphics();
+    if (filter->lutTexture) {
+        gs_texture_destroy(filter->lutTexture);
+        filter->lutTexture = nullptr;
+    }
     if (filter->effect) {
         gs_effect_destroy(filter->effect);
     }
@@ -220,6 +275,8 @@ void camStyleDefaults(obs_data_t *settings) {
     obs_data_set_default_double(settings, "highlight_g", 0.92);
     obs_data_set_default_double(settings, "highlight_b", 0.85);
     obs_data_set_default_double(settings, "split_tone_amount", 0.15);
+    obs_data_set_default_string(settings, "lut_path", "");
+    obs_data_set_default_double(settings, "lut_intensity", 0.75);
 }
 
 obs_properties_t *camStyleProperties(void *data) {
@@ -271,6 +328,8 @@ obs_properties_t *camStyleProperties(void *data) {
     obs_properties_add_float_slider(props, "vignette_amount", obs_module_text("Prop.Vignette"), 0.0, 1.0, 0.01);
     obs_properties_add_float_slider(props, "grain_amount", obs_module_text("Prop.Grain"), 0.0, 1.0, 0.01);
     obs_properties_add_float_slider(props, "split_tone_amount", obs_module_text("Prop.SplitTone"), 0.0, 1.0, 0.01);
+    obs_properties_add_path(props, "lut_path", obs_module_text("Prop.LutPath"), OBS_PATH_FILE, "LUT 3D (*.cube)", nullptr);
+    obs_properties_add_float_slider(props, "lut_intensity", obs_module_text("Prop.LutIntensity"), 0.0, 1.0, 0.01);
 
     return props;
 }
@@ -355,6 +414,9 @@ void camStyleVideoRender(void *data, gs_effect_t *) {
     if (filter->paramShadowTint) gs_effect_set_vec3(filter->paramShadowTint, &filter->shadowTint);
     if (filter->paramHighlightTint) gs_effect_set_vec3(filter->paramHighlightTint, &filter->highlightTint);
     if (filter->paramSplitTone) gs_effect_set_float(filter->paramSplitTone, filter->splitTone);
+    if (filter->paramLutTexture && filter->lutTexture) gs_effect_set_texture(filter->paramLutTexture, filter->lutTexture);
+    if (filter->paramLutSize) gs_effect_set_float(filter->paramLutSize, filter->lutTexture ? filter->lutSize : 0.0f);
+    if (filter->paramLutIntensity) gs_effect_set_float(filter->paramLutIntensity, filter->lutIntensity);
 
     obs_source_process_filter_end(filter->context, filter->effect, 0, 0);
 
@@ -762,6 +824,8 @@ CamStyleParams readStyleFromCamFilter(obs_source_t *filterSource) {
     p.highlightG = obs_data_get_double(settings, "highlight_g");
     p.highlightB = obs_data_get_double(settings, "highlight_b");
     p.splitTone = obs_data_get_double(settings, "split_tone_amount");
+    p.lutPath = QString::fromUtf8(obs_data_get_string(settings, "lut_path"));
+    p.lutIntensity = obs_data_get_double(settings, "lut_intensity");
     obs_data_release(settings);
     p.clamp();
     return p;
