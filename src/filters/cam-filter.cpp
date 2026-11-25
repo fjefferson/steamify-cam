@@ -391,11 +391,259 @@ obs_source_info createCamStyleSourceInfo() {
     return info;
 }
 
+// ============================================================================
+// Google Meet Beauty Filter Implementation
+// ============================================================================
+
+struct GoogleMeetBeautyFilter {
+    obs_source_t *context = nullptr;
+    gs_effect_t *effect = nullptr;
+
+    gs_eparam_t *paramTexelSize = nullptr;
+    gs_eparam_t *paramSkinSmoothing = nullptr;
+    gs_eparam_t *paramFaceRelight = nullptr;
+    gs_eparam_t *paramEyeEnhance = nullptr;
+    gs_eparam_t *paramSkinUniformity = nullptr;
+    gs_eparam_t *paramBackgroundBlur = nullptr;
+
+    gs_timer_t *gpuTimers[kTimerRingSize] = {};
+    gs_timer_range_t *gpuRanges[kTimerRingSize] = {};
+    bool timerArmed[kTimerRingSize] = {};
+    int timerSlot = 0;
+    int frameCounter = 0;
+    double smoothedGpuMs = 0.0;
+    double smoothedCpuMs = 0.0;
+
+    float skinSmoothing = 0.42f;
+    float faceRelight = 0.35f;
+    float eyeEnhance = 0.25f;
+    float skinUniformity = 0.30f;
+    float backgroundBlur = 0.12f;
+};
+
+std::vector<GoogleMeetBeautyFilter *> g_gmb_activeFilters;
+
+const char *googleMeetBeautyGetName(void *) {
+    return obs_module_text("Filter.GoogleMeetBeautyName");
+}
+
+void googleMeetBeautyUpdate(void *data, obs_data_t *settings) {
+    auto *filter = static_cast<GoogleMeetBeautyFilter *>(data);
+    std::lock_guard<std::mutex> lock(g_filtersMutex);
+    filter->skinSmoothing = static_cast<float>(obs_data_get_double(settings, "skin_smoothing"));
+    filter->faceRelight = static_cast<float>(obs_data_get_double(settings, "face_relight"));
+    filter->eyeEnhance = static_cast<float>(obs_data_get_double(settings, "eye_enhance"));
+    filter->skinUniformity = static_cast<float>(obs_data_get_double(settings, "skin_uniformity"));
+    filter->backgroundBlur = static_cast<float>(obs_data_get_double(settings, "background_blur"));
+}
+
+void *googleMeetBeautyCreate(obs_data_t *settings, obs_source_t *source) {
+    auto *filter = new GoogleMeetBeautyFilter();
+    filter->context = source;
+
+    char *effectPath = obs_module_file("effects/steamify_cam_google_meet_beauty.effect");
+    if (effectPath) {
+        obs_enter_graphics();
+        filter->effect = gs_effect_create_from_file(effectPath, nullptr);
+        for (int i = 0; i < kTimerRingSize; ++i) {
+            filter->gpuTimers[i] = gs_timer_create();
+            filter->gpuRanges[i] = gs_timer_range_create();
+            filter->timerArmed[i] = false;
+        }
+        obs_leave_graphics();
+        bfree(effectPath);
+    }
+
+    if (filter->effect) {
+        filter->paramTexelSize = gs_effect_get_param_by_name(filter->effect, "texel_size");
+        filter->paramSkinSmoothing = gs_effect_get_param_by_name(filter->effect, "skin_smoothing");
+        filter->paramFaceRelight = gs_effect_get_param_by_name(filter->effect, "face_relight");
+        filter->paramEyeEnhance = gs_effect_get_param_by_name(filter->effect, "eye_enhance");
+        filter->paramSkinUniformity = gs_effect_get_param_by_name(filter->effect, "skin_uniformity");
+        filter->paramBackgroundBlur = gs_effect_get_param_by_name(filter->effect, "background_blur");
+    } else {
+        blog(LOG_ERROR, "[steamify-cam] Failed to load effects/steamify_cam_google_meet_beauty.effect");
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(g_filtersMutex);
+        g_gmb_activeFilters.push_back(filter);
+    }
+
+    googleMeetBeautyUpdate(filter, settings);
+    return filter;
+}
+
+void googleMeetBeautyDestroy(void *data) {
+    auto *filter = static_cast<GoogleMeetBeautyFilter *>(data);
+    if (!filter) return;
+
+    {
+        std::lock_guard<std::mutex> lock(g_filtersMutex);
+        g_gmb_activeFilters.erase(
+            std::remove(g_gmb_activeFilters.begin(), g_gmb_activeFilters.end(), filter),
+            g_gmb_activeFilters.end()
+        );
+    }
+
+    obs_enter_graphics();
+    if (filter->effect) {
+        gs_effect_destroy(filter->effect);
+    }
+    for (int i = 0; i < kTimerRingSize; ++i) {
+        if (filter->gpuTimers[i]) gs_timer_destroy(filter->gpuTimers[i]);
+        if (filter->gpuRanges[i]) gs_timer_range_destroy(filter->gpuRanges[i]);
+    }
+    obs_leave_graphics();
+
+    delete filter;
+}
+
+void googleMeetBeautyDefaults(obs_data_t *settings) {
+    obs_data_set_default_double(settings, "skin_smoothing", 0.42);
+    obs_data_set_default_double(settings, "face_relight", 0.35);
+    obs_data_set_default_double(settings, "eye_enhance", 0.25);
+    obs_data_set_default_double(settings, "skin_uniformity", 0.30);
+    obs_data_set_default_double(settings, "background_blur", 0.12);
+}
+
+obs_properties_t *googleMeetBeautyProperties(void *data) {
+    auto *filter = static_cast<GoogleMeetBeautyFilter *>(data);
+    obs_properties_t *props = obs_properties_create();
+
+    if (filter) {
+        double gpuMs = 0.0;
+        double cpuMs = 0.0;
+        {
+            std::lock_guard<std::mutex> lock(g_filtersMutex);
+            gpuMs = filter->smoothedGpuMs;
+            cpuMs = filter->smoothedCpuMs;
+        }
+        QString perfText = QString("GPU: %1 ms/frame  |  CPU: %2 ms/frame")
+                               .arg(QString::number(gpuMs, 'f', 2), QString::number(cpuMs, 'f', 2));
+        obs_data_t *curSettings = obs_source_get_settings(filter->context);
+        if (curSettings) {
+            obs_data_set_string(curSettings, "perf_info", perfText.toUtf8().constData());
+            obs_data_release(curSettings);
+        }
+        obs_properties_add_text(props, "perf_info", obs_module_text("Prop.PerfInfo"), OBS_TEXT_INFO);
+    }
+
+    obs_properties_add_float_slider(props, "skin_smoothing", obs_module_text("Prop.SkinSmoothing"), 0.0, 1.0, 0.01);
+    obs_properties_add_float_slider(props, "face_relight", obs_module_text("Prop.FaceRelight"), 0.0, 1.0, 0.01);
+    obs_properties_add_float_slider(props, "eye_enhance", obs_module_text("Prop.EyeEnhance"), 0.0, 1.0, 0.01);
+    obs_properties_add_float_slider(props, "skin_uniformity", obs_module_text("Prop.SkinUniformity"), 0.0, 1.0, 0.01);
+    obs_properties_add_float_slider(props, "background_blur", obs_module_text("Prop.BackgroundBlur"), 0.0, 1.0, 0.01);
+
+    return props;
+}
+
+void googleMeetBeautyVideoRender(void *data, gs_effect_t *) {
+    auto *filter = static_cast<GoogleMeetBeautyFilter *>(data);
+    if (!filter->effect) {
+        obs_source_skip_video_filter(filter->context);
+        return;
+    }
+
+    obs_source_t *target = obs_filter_get_target(filter->context);
+    if (!target) {
+        obs_source_skip_video_filter(filter->context);
+        return;
+    }
+
+    uint32_t width = obs_source_get_base_width(target);
+    uint32_t height = obs_source_get_base_height(target);
+    if (width == 0 || height == 0) {
+        obs_source_skip_video_filter(filter->context);
+        return;
+    }
+
+    uint64_t cpuStartNs = os_gettime_ns();
+
+    filter->frameCounter++;
+    bool sampleThisFrame = (filter->frameCounter % kSampleEveryFrames) == 0;
+    int writeSlot = filter->timerSlot;
+    int readSlot = (filter->timerSlot + 1) % kTimerRingSize;
+
+    if (sampleThisFrame && filter->timerArmed[readSlot] && filter->gpuTimers[readSlot] && filter->gpuRanges[readSlot]) {
+        bool disjoint = true;
+        uint64_t freq = 0;
+        uint64_t ticks = 0;
+        if (gs_timer_range_get_data(filter->gpuRanges[readSlot], &disjoint, &freq) && !disjoint && freq > 0) {
+            if (gs_timer_get_data(filter->gpuTimers[readSlot], &ticks)) {
+                double ms = (static_cast<double>(ticks) * 1000.0) / static_cast<double>(freq);
+                std::lock_guard<std::mutex> lock(g_filtersMutex);
+                filter->smoothedGpuMs = (filter->smoothedGpuMs <= 0.0001)
+                    ? ms
+                    : (filter->smoothedGpuMs * 0.8 + ms * 0.2);
+            }
+        }
+        filter->timerArmed[readSlot] = false;
+    }
+
+    if (sampleThisFrame && filter->gpuTimers[writeSlot] && filter->gpuRanges[writeSlot]) {
+        gs_timer_range_begin(filter->gpuRanges[writeSlot]);
+        gs_timer_begin(filter->gpuTimers[writeSlot]);
+    }
+
+    if (!obs_source_process_filter_begin(filter->context, GS_RGBA, OBS_ALLOW_DIRECT_RENDERING)) {
+        if (sampleThisFrame && filter->gpuTimers[writeSlot] && filter->gpuRanges[writeSlot]) {
+            gs_timer_end(filter->gpuTimers[writeSlot]);
+            gs_timer_range_end(filter->gpuRanges[writeSlot]);
+        }
+        return;
+    }
+
+    vec2 texel = {1.0f / static_cast<float>(width), 1.0f / static_cast<float>(height)};
+    if (filter->paramTexelSize) gs_effect_set_vec2(filter->paramTexelSize, &texel);
+    if (filter->paramSkinSmoothing) gs_effect_set_float(filter->paramSkinSmoothing, filter->skinSmoothing);
+    if (filter->paramFaceRelight) gs_effect_set_float(filter->paramFaceRelight, filter->faceRelight);
+    if (filter->paramEyeEnhance) gs_effect_set_float(filter->paramEyeEnhance, filter->eyeEnhance);
+    if (filter->paramSkinUniformity) gs_effect_set_float(filter->paramSkinUniformity, filter->skinUniformity);
+    if (filter->paramBackgroundBlur) gs_effect_set_float(filter->paramBackgroundBlur, filter->backgroundBlur);
+
+    obs_source_process_filter_end(filter->context, filter->effect, 0, 0);
+
+    if (sampleThisFrame && filter->gpuTimers[writeSlot] && filter->gpuRanges[writeSlot]) {
+        gs_timer_end(filter->gpuTimers[writeSlot]);
+        gs_timer_range_end(filter->gpuRanges[writeSlot]);
+        filter->timerArmed[writeSlot] = true;
+        filter->timerSlot = (writeSlot + 1) % kTimerRingSize;
+    }
+
+    uint64_t cpuElapsedNs = os_gettime_ns() - cpuStartNs;
+    double cpuMs = static_cast<double>(cpuElapsedNs) / 1000000.0;
+    {
+        std::lock_guard<std::mutex> lock(g_filtersMutex);
+        filter->smoothedCpuMs = (filter->smoothedCpuMs <= 0.0001)
+            ? cpuMs
+            : (filter->smoothedCpuMs * 0.9 + cpuMs * 0.1);
+    }
+}
+
+obs_source_info createGoogleMeetBeautySourceInfo() {
+    obs_source_info info = {};
+    info.id = "steamify_cam_google_meet_beauty";
+    info.type = OBS_SOURCE_TYPE_FILTER;
+    info.output_flags = OBS_SOURCE_VIDEO;
+    info.get_name = googleMeetBeautyGetName;
+    info.create = googleMeetBeautyCreate;
+    info.destroy = googleMeetBeautyDestroy;
+    info.get_defaults = googleMeetBeautyDefaults;
+    info.get_properties = googleMeetBeautyProperties;
+    info.update = googleMeetBeautyUpdate;
+    info.video_render = googleMeetBeautyVideoRender;
+    return info;
+}
+
 } // namespace
 
 void registerCamFilters() {
     obs_source_info styleInfo = createCamStyleSourceInfo();
     obs_register_source(&styleInfo);
+    
+    obs_source_info gmbInfo = createGoogleMeetBeautySourceInfo();
+    obs_register_source(&gmbInfo);
 }
 
 void setOpenStudioCallback(std::function<void(obs_source_t *targetFilter)> cb) {

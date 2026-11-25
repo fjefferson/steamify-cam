@@ -1,0 +1,216 @@
+uniform float4x4 ViewProj;
+uniform texture2d image;
+
+uniform float2 texel_size;
+
+// Google Meet Beauty parameters
+uniform float skin_smoothing;      // 0.0 - 1.0: Bilateral filter strength
+uniform float face_relight;        // 0.0 - 1.0: Studio lighting effect
+uniform float eye_enhance;         // 0.0 - 1.0: Eye brightness enhancement
+uniform float skin_uniformity;     // 0.0 - 1.0: Skin tone uniformization
+uniform float background_blur;     // 0.0 - 1.0: Subtle background blur
+
+sampler_state textureSampler {
+    Filter   = Linear;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+
+struct VertData {
+    float4 pos : POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+    VertData vert_out;
+    vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+    vert_out.uv  = v_in.uv;
+    return vert_out;
+}
+
+// Simple hash function for noise
+float hash12(float2 p)
+{
+    float3 p3 = frac(float3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.x + p3.y) * p3.z);
+}
+
+// Bilateral filter for smart skin smoothing
+// Preserves edges while smoothing textures
+float3 bilateralSmooth(float2 uv, float3 center)
+{
+    if (skin_smoothing <= 0.001) {
+        return center;
+    }
+
+    float radius = mix(1.0, 3.0, skin_smoothing);
+    float sharpness = mix(60.0, 20.0, skin_smoothing);
+    
+    // Sample neighbors with bilateral filter
+    float4 acc = float4(center, 1.0);
+    
+    for (int i = -2; i <= 2; i++) {
+        for (int j = -2; j <= 2; j++) {
+            if (i == 0 && j == 0) continue;
+            
+            float2 offset = float2(float(i), float(j)) * texel_size * radius;
+            float3 sample = image.Sample(textureSampler, uv + offset).rgb;
+            
+            // Color distance weight
+            float3 delta = sample - center;
+            float colorDist = dot(delta, delta);
+            float weight = exp(-colorDist * sharpness);
+            
+            // Spatial weight (closer pixels weighted more)
+            float spatialDist = float(i * i + j * j);
+            weight *= exp(-spatialDist * 0.1);
+            
+            acc.rgb += sample * weight;
+            acc.a += weight;
+        }
+    }
+    
+    return acc.rgb / max(acc.a, 0.001);
+}
+
+// Face relight - simulates studio lighting effect
+float3 faceRelight(float2 uv, float3 col)
+{
+    if (face_relight <= 0.001) {
+        return col;
+    }
+
+    // Create a subtle spotlight effect centered slightly above and to the left
+    float2 centered = uv - float2(0.42, 0.35);
+    float dist = dot(centered, centered);
+    
+    // Gaussian falloff for natural lighting
+    float spotlight = exp(-dist * 1.5) * 1.2;
+    
+    // Warm fill light effect
+    float3 warmLight = float3(1.1, 0.95, 0.8) * spotlight;
+    
+    // Apply with intensity control
+    float3 relit = col * (1.0 + warmLight * face_relight * 0.5);
+    
+    // Also add subtle overall brightness
+    relit += float3(0.08, 0.06, 0.04) * face_relight;
+    
+    return saturate(relit);
+}
+
+// Enhance eyes - make them brighter and more awake
+float3 enhanceEyes(float2 uv, float3 col)
+{
+    if (eye_enhance <= 0.001) {
+        return col;
+    }
+
+    // Eye regions are roughly at top-middle area
+    float2 leftEyePos = float2(0.35, 0.33);
+    float2 rightEyePos = float2(0.65, 0.33);
+    
+    float leftEyeDist = distance(uv, leftEyePos);
+    float rightEyeDist = distance(uv, rightEyePos);
+    
+    // Gaussian mask for eyes
+    float leftEyeMask = exp(-leftEyeDist * leftEyeDist * 60.0);
+    float rightEyeMask = exp(-rightEyeDist * rightEyeDist * 60.0);
+    float eyeMask = max(leftEyeMask, rightEyeMask);
+    
+    // Brighten and saturate eyes
+    float3 enhanced = col;
+    enhanced *= (1.0 + eyeMask * eye_enhance * 0.4);
+    
+    // Add slight blue/white tint to make eyes sparkle
+    enhanced += float3(0.15, 0.15, 0.2) * eyeMask * eye_enhance;
+    
+    return saturate(enhanced);
+}
+
+// Adjust skin tone for uniform, healthy appearance
+float3 adjustSkinTone(float2 uv, float3 col)
+{
+    if (skin_uniformity <= 0.001) {
+        return col;
+    }
+
+    // Calculate luminance to identify skin regions
+    float luma = dot(col, float3(0.299, 0.587, 0.114));
+    
+    // Skin tone typically has certain hue characteristics
+    // Reduce red/green variations for uniformity
+    float3 adjusted = col;
+    
+    // Slight desaturation of local variations
+    float3 grayish = float3(luma, luma, luma);
+    adjusted = lerp(col, grayish, skin_uniformity * 0.15);
+    
+    // Warm up slightly for healthy appearance
+    adjusted.r += skin_uniformity * 0.08;
+    adjusted.g += skin_uniformity * 0.04;
+    
+    return saturate(adjusted);
+}
+
+// Subtle background blur (bokeh-like effect)
+float3 blurBackground(float2 uv, float3 col)
+{
+    if (background_blur <= 0.001) {
+        return col;
+    }
+
+    // Detect edge regions (foreground) using luminance gradient
+    float3 center = col;
+    float3 right = image.Sample(textureSampler, uv + float2(texel_size.x, 0.0)).rgb;
+    float3 bottom = image.Sample(textureSampler, uv + float2(0.0, texel_size.y)).rgb;
+    
+    float dLuma = abs(dot(center, float3(0.299, 0.587, 0.114)) - 
+                      dot(right, float3(0.299, 0.587, 0.114))) +
+                  abs(dot(center, float3(0.299, 0.587, 0.114)) - 
+                      dot(bottom, float3(0.299, 0.587, 0.114)));
+    
+    // If not an edge (background), apply blur
+    float isEdge = saturate(dLuma * 20.0);
+    float blurStrength = (1.0 - isEdge) * background_blur;
+    
+    if (blurStrength > 0.001) {
+        // Simple box blur for background
+        float3 blurred = center;
+        blurred += image.Sample(textureSampler, uv + float2( texel_size.x,  texel_size.y)).rgb;
+        blurred += image.Sample(textureSampler, uv + float2(-texel_size.x,  texel_size.y)).rgb;
+        blurred += image.Sample(textureSampler, uv + float2( texel_size.x, -texel_size.y)).rgb;
+        blurred += image.Sample(textureSampler, uv + float2(-texel_size.x, -texel_size.y)).rgb;
+        blurred *= 0.2;
+        
+        col = lerp(col, blurred, blurStrength * 0.3);
+    }
+    
+    return col;
+}
+
+float4 PSMain(VertData v_in) : TARGET
+{
+    float4 tex = image.Sample(textureSampler, v_in.uv);
+    float3 col = tex.rgb;
+
+    // Apply Google Meet Beauty effects in sequence
+    col = bilateralSmooth(v_in.uv, col);
+    col = faceRelight(v_in.uv, col);
+    col = enhanceEyes(v_in.uv, col);
+    col = adjustSkinTone(v_in.uv, col);
+    col = blurBackground(v_in.uv, col);
+    
+    return float4(saturate(col), tex.a);
+}
+
+technique Draw
+{
+    pass
+    {
+        vertex_shader = VSDefault(v_in);
+        pixel_shader  = PSMain(v_in);
+    }
+}
