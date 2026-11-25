@@ -61,7 +61,7 @@ private:
 
     QString provider = "gemini";
     QString geminiKey;
-    QString geminiModel = "gemini-2.5-flash";
+    QString geminiModel = "gemini-3.5-flash-lite";
     QString groqKey;
     QString groqModel = "llama-3.3-70b-versatile";
     QString openAiKey;

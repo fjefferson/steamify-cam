@@ -37,7 +37,10 @@ void CamAiClient::loadConfig() {
     QJsonObject o = doc.object();
     if (o.contains("provider")) provider = o["provider"].toString("gemini");
     if (o.contains("gemini_key")) geminiKey = o["gemini_key"].toString();
-    if (o.contains("gemini_model")) geminiModel = o["gemini_model"].toString("gemini-2.5-flash");
+    if (o.contains("gemini_model")) {
+        geminiModel = o["gemini_model"].toString("gemini-3.5-flash-lite");
+        if (geminiModel == "gemini-2.5-flash") geminiModel = "gemini-3.5-flash-lite";
+    }
     if (o.contains("groq_key")) groqKey = o["groq_key"].toString();
     if (o.contains("groq_model")) groqModel = o["groq_model"].toString("llama-3.3-70b-versatile");
     if (o.contains("openai_key")) openAiKey = o["openai_key"].toString();
@@ -108,7 +111,7 @@ void CamAiClient::generateFilterFromPrompt(const QString &prompt) {
     QString userMsg = QString("Crie um filtro de webcam com esta vibe/estilo: \"%1\"").arg(trimmed);
 
     if (provider == "gemini") {
-        QString model = geminiModel.isEmpty() ? "gemini-2.5-flash" : geminiModel;
+        QString model = geminiModel.isEmpty() ? "gemini-3.5-flash-lite" : geminiModel;
         QUrl url(QString("https://generativelanguage.googleapis.com/v1beta/models/%1:generateContent?key=%2")
                      .arg(model, geminiKey));
 
@@ -304,7 +307,7 @@ void CamAiClient::testConnection(const QString &prov, const QString &keyOrUrl, c
     }
 
     if (prov == "gemini") {
-        QString m = trimmedModel.isEmpty() ? "gemini-2.5-flash" : trimmedModel;
+        QString m = trimmedModel.isEmpty() ? "gemini-3.5-flash-lite" : trimmedModel;
         QUrl url(QString("https://generativelanguage.googleapis.com/v1beta/models/%1:generateContent?key=%2").arg(m, trimmedKeyOrUrl));
         QJsonObject part;
         part["text"] = "Reply with OK";

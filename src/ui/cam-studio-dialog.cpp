@@ -56,8 +56,9 @@ public:
         keyOrUrlLabel = new QLabel(tr("Chave API:"), this);
         form->addRow(keyOrUrlLabel, keyOrUrlEdit);
 
-        modelEdit = new QLineEdit(this);
-        form->addRow(tr("Modelo:"), modelEdit);
+        modelCombo = new QComboBox(this);
+        modelCombo->setEditable(true);
+        form->addRow(tr("Modelo:"), modelCombo);
 
         auto *showCheck = new QCheckBox(tr("Mostrar chave"), this);
         showCheck->setStyleSheet("color: #abb2bf; font-size: 11px;");
@@ -117,7 +118,7 @@ public:
             testStatusLabel->setStyleSheet("color: #fbbf24; background-color: #2e2614; border: 1px solid #d97706; border-radius: 4px; padding: 6px; font-size: 11px;");
 
             QPointer<CamAiSettingsDialog> self(this);
-            CamAiClient::instance().testConnection(prov, keyOrUrlEdit->text(), modelEdit->text(),
+            CamAiClient::instance().testConnection(prov, keyOrUrlEdit->text(), modelCombo->currentText(),
                 [self](bool ok, const QString &msg) {
                     if (!self) return;
                     self->testBtn->setEnabled(true);
@@ -138,16 +139,16 @@ public:
             aiClient.setProvider(prov);
             if (prov == "gemini") {
                 aiClient.setGeminiKey(keyOrUrlEdit->text());
-                aiClient.setGeminiModel(modelEdit->text());
+                aiClient.setGeminiModel(modelCombo->currentText());
             } else if (prov == "groq") {
                 aiClient.setGroqKey(keyOrUrlEdit->text());
-                aiClient.setGroqModel(modelEdit->text());
+                aiClient.setGroqModel(modelCombo->currentText());
             } else if (prov == "openai") {
                 aiClient.setOpenAiKey(keyOrUrlEdit->text());
-                aiClient.setOpenAiModel(modelEdit->text());
+                aiClient.setOpenAiModel(modelCombo->currentText());
             } else {
                 aiClient.setOllamaUrl(keyOrUrlEdit->text());
-                aiClient.setOllamaModel(modelEdit->text());
+                aiClient.setOllamaModel(modelCombo->currentText());
             }
             accept();
         });
@@ -157,37 +158,45 @@ private:
     void refreshFieldsFromProvider() {
         auto &ai = CamAiClient::instance();
         QString prov = providerCombo->currentData().toString();
+        modelCombo->clear();
+
         if (prov == "ollama") {
             keyOrUrlLabel->setText(tr("URL Ollama:"));
             keyOrUrlEdit->setEchoMode(QLineEdit::Normal);
             keyOrUrlEdit->setText(ai.getOllamaUrl().isEmpty() ? "http://localhost:11434" : ai.getOllamaUrl());
-            modelEdit->setText(ai.getOllamaModel().isEmpty() ? "llama3.2" : ai.getOllamaModel());
+            modelCombo->addItems({"llama3.2", "qwen2.5"});
+            modelCombo->setCurrentText(ai.getOllamaModel().isEmpty() ? "llama3.2" : ai.getOllamaModel());
             hintLabel->setText(tr("Roda 100% offline se você tiver o Ollama rodando localmente."));
         } else if (prov == "groq") {
             keyOrUrlLabel->setText(tr("Groq API Key:"));
             keyOrUrlEdit->setEchoMode(QLineEdit::Password);
             keyOrUrlEdit->setText(ai.getGroqKey());
-            modelEdit->setText(ai.getGroqModel().isEmpty() ? "llama-3.3-70b-versatile" : ai.getGroqModel());
+            modelCombo->addItems({"llama-3.3-70b-versatile", "llama-3.1-8b-instant"});
+            modelCombo->setCurrentText(ai.getGroqModel().isEmpty() ? "llama-3.3-70b-versatile" : ai.getGroqModel());
             hintLabel->setText(tr("Chave gratuita disponível em console.groq.com (resposta instantânea)."));
         } else if (prov == "openai") {
             keyOrUrlLabel->setText(tr("OpenAI API Key:"));
             keyOrUrlEdit->setEchoMode(QLineEdit::Password);
             keyOrUrlEdit->setText(ai.getOpenAiKey());
-            modelEdit->setText(ai.getOpenAiModel().isEmpty() ? "gpt-4o-mini" : ai.getOpenAiModel());
+            modelCombo->addItems({"gpt-4o-mini", "gpt-4.1-mini"});
+            modelCombo->setCurrentText(ai.getOpenAiModel().isEmpty() ? "gpt-4o-mini" : ai.getOpenAiModel());
             hintLabel->setText(tr("Chave gerada em platform.openai.com."));
         } else {
             keyOrUrlLabel->setText(tr("Gemini API Key:"));
             keyOrUrlEdit->setEchoMode(QLineEdit::Password);
             keyOrUrlEdit->setText(ai.getGeminiKey());
-            modelEdit->setText(ai.getGeminiModel().isEmpty() ? "gemini-2.5-flash" : ai.getGeminiModel());
-            hintLabel->setText(tr("Chave gratuita disponível em aistudio.google.com."));
+            modelCombo->addItems({"gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"});
+            QString curGem = ai.getGeminiModel();
+            if (curGem.isEmpty() || curGem == "gemini-2.5-flash") curGem = "gemini-3.5-flash-lite";
+            modelCombo->setCurrentText(curGem);
+            hintLabel->setText(tr("Chave gratuita disponível em aistudio.google.com (3.5-flash-lite, 3.8-flash, 3.6-flash)."));
         }
     }
 
     QComboBox *providerCombo = nullptr;
     QLabel *keyOrUrlLabel = nullptr;
     QLineEdit *keyOrUrlEdit = nullptr;
-    QLineEdit *modelEdit = nullptr;
+    QComboBox *modelCombo = nullptr;
     QLabel *hintLabel = nullptr;
     QLabel *testStatusLabel = nullptr;
     QPushButton *testBtn = nullptr;
