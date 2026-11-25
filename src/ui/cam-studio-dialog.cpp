@@ -12,6 +12,7 @@
 #include <QSplitter>
 #include <QScrollArea>
 #include <QCheckBox>
+#include <QPointer>
 #include <cmath>
 
 namespace SteamifyCam {
@@ -72,7 +73,21 @@ public:
         hintLabel->setStyleSheet("color: #7f8c8d; font-size: 11px;");
         layout->addWidget(hintLabel);
 
+        testStatusLabel = new QLabel(this);
+        testStatusLabel->setWordWrap(true);
+        testStatusLabel->setVisible(false);
+        testStatusLabel->setStyleSheet("font-size: 11px; padding: 4px 6px; border-radius: 4px;");
+        layout->addWidget(testStatusLabel);
+
         auto *btnRow = new QHBoxLayout();
+        testBtn = new QPushButton(tr("Testar Conexão"), this);
+        testBtn->setCursor(Qt::PointingHandCursor);
+        testBtn->setStyleSheet(
+            "QPushButton { background-color: #163b2f; color: #34d399; border: 1px solid #10b981; border-radius: 5px; padding: 7px 14px; font-weight: bold; }"
+            "QPushButton:hover { background-color: #10b981; color: #ffffff; }"
+            "QPushButton:disabled { background-color: #1e222b; color: #636d83; border-color: #2d3340; }"
+        );
+        btnRow->addWidget(testBtn);
         btnRow->addStretch(1);
         auto *cancelBtn = new QPushButton(tr("Cancelar"), this);
         auto *saveBtn = new QPushButton(tr("Salvar Configuração"), this);
@@ -91,6 +106,30 @@ public:
 
         connect(providerCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() {
             refreshFieldsFromProvider();
+            if (testStatusLabel) testStatusLabel->setVisible(false);
+        });
+        connect(testBtn, &QPushButton::clicked, this, [this]() {
+            QString prov = providerCombo->currentData().toString();
+            testBtn->setEnabled(false);
+            testBtn->setText(tr("Testando..."));
+            testStatusLabel->setVisible(true);
+            testStatusLabel->setText(tr("Testando conexão com a IA..."));
+            testStatusLabel->setStyleSheet("color: #fbbf24; background-color: #2e2614; border: 1px solid #d97706; border-radius: 4px; padding: 6px; font-size: 11px;");
+
+            QPointer<CamAiSettingsDialog> self(this);
+            CamAiClient::instance().testConnection(prov, keyOrUrlEdit->text(), modelEdit->text(),
+                [self](bool ok, const QString &msg) {
+                    if (!self) return;
+                    self->testBtn->setEnabled(true);
+                    self->testBtn->setText(tr("Testar Conexão"));
+                    self->testStatusLabel->setVisible(true);
+                    self->testStatusLabel->setText(msg);
+                    if (ok) {
+                        self->testStatusLabel->setStyleSheet("color: #34d399; background-color: #132a1d; border: 1px solid #10b981; border-radius: 4px; padding: 6px; font-size: 11px; font-weight: bold;");
+                    } else {
+                        self->testStatusLabel->setStyleSheet("color: #fca5a5; background-color: #3b1818; border: 1px solid #b91c1c; border-radius: 4px; padding: 6px; font-size: 11px;");
+                    }
+                });
         });
         connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
         connect(saveBtn, &QPushButton::clicked, this, [this]() {
@@ -150,6 +189,8 @@ private:
     QLineEdit *keyOrUrlEdit = nullptr;
     QLineEdit *modelEdit = nullptr;
     QLabel *hintLabel = nullptr;
+    QLabel *testStatusLabel = nullptr;
+    QPushButton *testBtn = nullptr;
 };
 
 } // namespace

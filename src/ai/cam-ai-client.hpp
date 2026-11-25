@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QString>
+#include <functional>
 #include "../presets/cam-presets.hpp"
 
 namespace SteamifyCam {
@@ -40,6 +41,8 @@ public:
     QString currentProviderDisplay() const;
 
     void generateFilterFromPrompt(const QString &prompt);
+    void testConnection(const QString &prov, const QString &keyOrUrl, const QString &model,
+                        std::function<void(bool ok, const QString &message)> callback);
 
     void loadConfig();
     void saveConfig() const;

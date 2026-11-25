@@ -252,4 +252,112 @@ void CamAiClient::parseAndEmitFilter(const QString &rawText, const QString &prom
     emit filterGenerated(params, pTok, cTok);
 }
 
+static QString extractApiErrorMsg(const HttpResult &res) {
+    if (!res.error.isEmpty()) return res.error;
+    QJsonDocument doc = QJsonDocument::fromJson(res.body);
+    if (doc.isObject()) {
+        QJsonObject errObj = doc.object()["error"].toObject();
+        if (!errObj.isEmpty() && errObj.contains("message")) {
+            return errObj["message"].toString();
+        }
+    }
+    return QString::fromUtf8(res.body.left(200));
+}
+
+void CamAiClient::testConnection(const QString &prov, const QString &keyOrUrl, const QString &model,
+                                 std::function<void(bool ok, const QString &message)> callback) {
+    QString trimmedKeyOrUrl = keyOrUrl.trimmed();
+    QString trimmedModel = model.trimmed();
+
+    if (trimmedKeyOrUrl.isEmpty()) {
+        if (callback) callback(false, prov == "ollama" ? tr("Informe a URL do Ollama.") : tr("Informe a chave API antes de testar."));
+        return;
+    }
+
+    if (prov == "ollama") {
+        QString base = trimmedKeyOrUrl.endsWith('/') ? trimmedKeyOrUrl.left(trimmedKeyOrUrl.size() - 1) : trimmedKeyOrUrl;
+        QUrl url(base + "/api/tags");
+        HttpRequest::executeAsync("GET", url, {}, {}, [callback, trimmedModel](const HttpResult &res) {
+            if (!res.isOk()) {
+                if (callback) callback(false, QString("Erro Ollama (%1): %2").arg(res.statusCode).arg(extractApiErrorMsg(res)));
+                return;
+            }
+            QJsonDocument doc = QJsonDocument::fromJson(res.body);
+            QJsonArray models = doc.object()["models"].toArray();
+            bool hasModel = false;
+            QStringList available;
+            for (const QJsonValue &m : models) {
+                QString n = m.toObject()["name"].toString();
+                available << n;
+                if (n == trimmedModel || n.startsWith(trimmedModel + ":")) hasModel = true;
+            }
+            if (models.isEmpty()) {
+                if (callback) callback(true, tr("Ollama conectado, mas nenhum modelo instalado encontrado."));
+            } else if (!hasModel && !trimmedModel.isEmpty()) {
+                if (callback) callback(false, tr("Ollama online, mas modelo '%1' não encontrado (disponíveis: %2).")
+                    .arg(trimmedModel, available.join(", ")));
+            } else {
+                if (callback) callback(true, tr("Conexão OK! Ollama pronto com '%1'.").arg(trimmedModel));
+            }
+        });
+        return;
+    }
+
+    if (prov == "gemini") {
+        QString m = trimmedModel.isEmpty() ? "gemini-2.5-flash" : trimmedModel;
+        QUrl url(QString("https://generativelanguage.googleapis.com/v1beta/models/%1:generateContent?key=%2").arg(m, trimmedKeyOrUrl));
+        QJsonObject part;
+        part["text"] = "Reply with OK";
+        QJsonObject content;
+        content["role"] = "user";
+        content["parts"] = QJsonArray{part};
+        QJsonObject cfg;
+        cfg["maxOutputTokens"] = 8;
+        QJsonObject payload;
+        payload["contents"] = QJsonArray{content};
+        payload["generationConfig"] = cfg;
+
+        QMap<QString, QString> headers;
+        headers["Content-Type"] = "application/json";
+
+        HttpRequest::executeAsync("POST", url, headers, QJsonDocument(payload).toJson(QJsonDocument::Compact),
+            [callback, m](const HttpResult &res) {
+                if (!res.isOk()) {
+                    if (callback) callback(false, QString("Erro Gemini (%1): %2").arg(res.statusCode).arg(extractApiErrorMsg(res)));
+                    return;
+                }
+                if (callback) callback(true, tr("Conexão OK! Gemini (%1) respondeu normalmente.").arg(m));
+            });
+        return;
+    }
+
+    // Groq / OpenAI
+    QUrl url = (prov == "groq")
+        ? QUrl("https://api.groq.com/openai/v1/chat/completions")
+        : QUrl("https://api.openai.com/v1/chat/completions");
+    QString m = trimmedModel.isEmpty() ? (prov == "groq" ? "llama-3.3-70b-versatile" : "gpt-4o-mini") : trimmedModel;
+    QString provLabel = (prov == "groq") ? "Groq" : "OpenAI";
+
+    QJsonObject msg;
+    msg["role"] = "user";
+    msg["content"] = "Reply OK";
+    QJsonObject payload;
+    payload["model"] = m;
+    payload["messages"] = QJsonArray{msg};
+    payload["max_tokens"] = 5;
+
+    QMap<QString, QString> headers;
+    headers["Content-Type"] = "application/json";
+    headers["Authorization"] = QString("Bearer %1").arg(trimmedKeyOrUrl);
+
+    HttpRequest::executeAsync("POST", url, headers, QJsonDocument(payload).toJson(QJsonDocument::Compact),
+        [callback, provLabel, m](const HttpResult &res) {
+            if (!res.isOk()) {
+                if (callback) callback(false, QString("Erro %1 (%2): %3").arg(provLabel).arg(res.statusCode).arg(extractApiErrorMsg(res)));
+                return;
+            }
+            if (callback) callback(true, tr("Conexão OK! %1 (%2) respondeu normalmente.").arg(provLabel, m));
+        });
+}
+
 } // namespace SteamifyCam
