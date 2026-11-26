@@ -15,10 +15,16 @@ static double clampVal(double v, double lo, double hi) {
 
 QString steamifyCamConfigDir() {
     QString base = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-    // AppDataLocation on Windows inside OBS is typically .../obs-studio
     QDir dir(base);
     if (!base.endsWith("obs-studio", Qt::CaseInsensitive)) {
+#ifdef _WIN32
         dir = QDir(QDir::homePath() + "/AppData/Roaming/obs-studio");
+#elif defined(__APPLE__)
+        dir = QDir(QDir::homePath() + "/Library/Application Support/obs-studio");
+#else
+        QString cfgHome = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+        dir = QDir((cfgHome.isEmpty() ? QDir::homePath() + "/.config" : cfgHome) + "/obs-studio");
+#endif
     }
     QString pluginDir = dir.filePath("plugin_config/steamify-cam");
     QDir().mkpath(pluginDir);

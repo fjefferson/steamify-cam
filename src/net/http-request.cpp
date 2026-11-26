@@ -1,11 +1,18 @@
 #include "http-request.hpp"
+#ifdef _WIN32
 #include <windows.h>
 #include <winhttp.h>
+#pragma comment(lib, "winhttp.lib")
+#else
+#include <QEventLoop>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QTimer>
+#endif
 #include <QCoreApplication>
 #include <QMetaObject>
 #include <QThread>
-
-#pragma comment(lib, "winhttp.lib")
 
 namespace SteamifyCam {
 
@@ -18,6 +25,8 @@ HttpResult HttpRequest::execute(const QString &verb, const QUrl &url,
         result.error = "URL inválida";
         return result;
     }
+
+#ifdef _WIN32
 
     HINTERNET hSession = WinHttpOpen(
         L"SteamifyCam/0.2.0",
@@ -139,6 +148,51 @@ HttpResult HttpRequest::execute(const QString &verb, const QUrl &url,
     WinHttpCloseHandle(hSession);
 
     return result;
+#else
+    QNetworkAccessManager nam;
+    QNetworkRequest req(url);
+    req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("SteamifyCam/0.2.0"));
+    for (auto it = headers.begin(); it != headers.end(); ++it) {
+        req.setRawHeader(it.key().toUtf8(), it.value().toUtf8());
+    }
+
+    QNetworkReply *reply = nullptr;
+    QString method = verb.toUpper();
+    if (method == "GET") {
+        reply = nam.get(req);
+    } else if (method == "POST") {
+        reply = nam.post(req, body);
+    } else if (method == "PUT") {
+        reply = nam.put(req, body);
+    } else if (method == "DELETE") {
+        reply = nam.deleteResource(req);
+    } else {
+        reply = nam.sendCustomRequest(req, method.toUtf8(), body);
+    }
+
+    QEventLoop loop;
+    QTimer timer;
+    timer.setSingleShot(true);
+    bool timedOut = false;
+    QObject::connect(&timer, &QTimer::timeout, &loop, [&]() {
+        timedOut = true;
+        reply->abort();
+        loop.quit();
+    });
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    timer.start(30000);
+    loop.exec();
+
+    result.statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    result.body = reply->readAll();
+    if (timedOut) {
+        result.error = QStringLiteral("Timeout na requisição HTTP");
+    } else if (reply->error() != QNetworkReply::NoError && result.statusCode == 0) {
+        result.error = reply->errorString();
+    }
+    reply->deleteLater();
+    return result;
+#endif
 }
 
 void HttpRequest::executeAsync(const QString &verb, const QUrl &url,
