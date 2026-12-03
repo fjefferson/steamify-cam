@@ -110,6 +110,12 @@ bool onPresetModified(obs_properties_t *, obs_property_t *, obs_data_t *settings
     return true;
 }
 
+bool onLutPathModified(obs_properties_t *, obs_property_t *, obs_data_t *settings) {
+    // Callback para garantir que mudanças no LUT sejam persistidas
+    // A mudança é automaticamente salva pelo OBS quando este callback retorna true
+    return true;
+}
+
 bool onOpenStudioButtonClicked(obs_properties_t *, obs_property_t *, void *data) {
     auto *filter = static_cast<CamStyleFilter *>(data);
     openStudioForFilter(filter ? filter->context : nullptr);
@@ -166,11 +172,15 @@ bool onImportLutButtonClicked(obs_properties_t *props, obs_property_t *, void *d
         return false;
     }
 
+    // Salvar o novo caminho do LUT nos settings
     obs_data_t *settings = obs_source_get_settings(filter->context);
     if (settings) {
         obs_data_set_string(settings, "lut_path", destPath.toUtf8().constData());
         obs_source_update(filter->context, settings);
         obs_data_release(settings);
+        
+        // Força o OBS a salvar os settings para persistência
+        obs_source_update_properties(filter->context);
     }
 
     obs_property_t *lutProp = obs_properties_get(props, "lut_path");
@@ -409,6 +419,7 @@ obs_properties_t *camStyleProperties(void *data) {
         OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING
     );
     populateLutPropertyList(lutProp, curLutPath);
+    obs_property_set_modified_callback(lutProp, onLutPathModified);
     obs_properties_add_button(props, "import_lut_btn", obs_module_text("Prop.ImportLut"), onImportLutButtonClicked);
     obs_properties_add_float_slider(props, "lut_intensity", obs_module_text("Prop.LutIntensity"), 0.0, 1.0, 0.01);
 
